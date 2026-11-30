@@ -6,7 +6,7 @@ op1emu was written and tested on macOS on Apple silicon (M1 Max; macOS 15 and la
 
 - **The emulator itself** (`src/`, `core/`) is C for a POSIX system: Unix sockets, `fork`, `poll`, `clock_gettime`, `dirent`. It builds with clang. Three pieces are Mac-only: the JIT (`core/bfin-jit.c`), the live view's disk clone (`clonefile` in `src/live.c`) and the CoreMIDI port (`src/usbmidi.c`, loaded only on request).
 - **Linux, ARM64 or x86-64:** replace `clonefile`, compile the JIT out (or port it, on ARM64), change two Makefile flags. Everything else should build as is.
-- **Windows:** use WSL2 (a Linux build). A native port would have to replace `fork`, Unix sockets and the POSIX calls.
+- **Windows:** a native build of the batch emulator exists (`win/build.ps1`, "Windows, native" below): no live view, no USB MIDI link and no JIT yet. For those, use WSL2 (a Linux build) for now.
 
 ## The emulator (C)
 
@@ -23,6 +23,40 @@ op1emu was written and tested on macOS on Apple silicon (M1 Max; macOS 15 and la
 | `src/rom.c` | The boot ROM's libm stand-ins call the host's `logf`, `cosf`, `sinf`, `expf`, `log10f`, `asinf`, `atan2f`, `fmodf`, `tan`, `log10`. Results already differ in the last bit between macOS versions. | glibc, musl and MSVC will differ more. Runs on another OS are not bit-exact against a Mac's. Planned fix: one correctly rounded implementation compiled in (CORE-MATH, MIT), [GAPS.md](GAPS.md) H3. `--rom` with your own ROM capture avoids rom.c's libm entirely. |
 | `core/emu_bus.h`, `src/emu.c` | Memory is read as `*(uint32_t *)` at any alignment. | A little-endian host that allows unaligned loads (ARM64 and x86-64 do). |
 | `src/hle_fs.c` | The emulated disk is a host folder. macOS's APFS is case-insensitive by default; Linux file systems are case-sensitive; yaffs on the unit is case-sensitive. | Not checked: a firmware or pack open with another case than the file's name could find the file on a Mac and not on Linux, or the reverse. Report any difference. |
+
+## Windows, native (x64, clang)
+
+`win/build.ps1` builds `op1emu.exe` with clang for Windows (the MSVC target). The clang that Visual Studio's "C++ Clang tools" component installs will do; no MSYS, Cygwin or WSL is needed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File win/build.ps1
+```
+
+What it is today: the batch emulator (`--input`, `--frames`, shots, `--timing`, the self-tests). Not in it yet, each refused with a line that says so: `--live`, `--usb-midi-socket`, `--usb-midi-port` and the unit's restart (`--restart`).
+
+How it is built:
+
+- The sources are compiled as they are. `win/win_compat.h` is included before each of them (`-include`), `win/include/` stands in for `<unistd.h>` and `<dirent.h>`, and `win/win_compat.c` holds the POSIX calls the sources use, over Win32 and the C runtime.
+- No JIT: `core/bfin-fast.c` includes `core/bfin-jit.c` only on an ARM64 Mac, and `core/bfin-jit-none.c` elsewhere (the same names, never on). A Linux or x86-64 build can use the same file.
+- `src/live.c` and `src/usbmidi.c` are left out; `win/win_stubs.c` gives their names.
+
+What Windows needed, for whoever ports more:
+
+- `long` and the C runtime's `off_t` are 32 bits. The compat header makes `off_t`, `lseek`, `stat` and `fstat` 64 bits (the eMMC image passes 4 GB).
+- Files open in text mode by default, which writes `\r\n` for `\n`. A constructor sets binary mode for every file and for stdout and stderr, so the outputs are the Mac's bytes.
+- The C runtime stops the program on arguments POSIX allows: `open` with a mode such as 0644 (only its read and write bits are passed on), `setvbuf` with `_IOLBF` and a size of 0 (the stream is left unbuffered instead).
+- `rename` does not replace an existing file (the compat one does). A file that is open cannot be deleted or renamed; no boot or run below met that.
+- Git for Windows checks text files out with CRLF unless told otherwise: `.gitattributes` keeps LF, for the shell scripts and the input scripts.
+- NTFS is case-insensitive, as APFS is by default.
+
+Checked on Windows 11, x86-64 (a Ryzen 9 9950X3D), clang 19.1.5, in the emulator only:
+
+- `--self-test mult`, `slots`, `fast` and `cplb` pass.
+- A boot of the OS 1.7.3 image with open-field's second loader and eight packs, on a copy of a unit's disk, reaches the tape screen ("8 pack(s) run, 0 left out").
+- Four runs side by side with `input/modes.txt`, each on its own `--disk` and `--out`, wrote the same `boot.log`, shots and last frame, byte for byte.
+- Speed with the block engine alone: about 300 M instructions a second while booting, 120 to 140 M a second over a run (44 s of the unit's time in 35 s).
+
+Not compared with a Mac's run yet.
 
 ## Scripts and tools
 
