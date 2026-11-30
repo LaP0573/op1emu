@@ -1,8 +1,15 @@
 # op1emu: an emulator of the OP-1 Field
 
-It runs the exact firmware image on the owner's unit (`../unit/install-folder/open-field-os.ldr`, OS 1.7.3 with open-field's loader) on this Mac: the ADSP-BF707's Blackfin+ core, its memory, its interrupts, and the parts of the unit the firmware needs, in high-level emulation where that was quicker. The write-up, with the evidence for every model and hook and what is still missing, is `../research/emulator.md`.
+It runs the exact firmware image on the owner's unit (`../unit/install-folder/open-field-os.ldr`, OS 1.7.3 with open-field's loader) on this Mac: the ADSP-BF707's Blackfin+ core, its memory, its interrupts, and the parts of the unit the firmware needs, in high-level emulation where that was quicker. The write-up, with the evidence for every model and hook and what is still missing, is `research/emulator.md`.
 
 Nothing here touches the unit. This folder is in `.git/info/exclude` and holds things of the unit (its disk's files, its pictures): it never goes into a repository.
+
+## Read first
+
+- **[docs/GAPS.md](docs/GAPS.md): where the emulator is not a real unit.** What to trust, what to check on a unit, and every known hole, by part.
+- **[docs/FREEZE-ADVISORY.md](docs/FREEZE-ADVISORY.md): pack authors, read this if your pack has hand-written DSP loops.** A loop with no `CSYNC` behind it froze a unit; the emulator cannot show it.
+- **[docs/PORTING.md](docs/PORTING.md):** everything specific to macOS and Apple silicon, and what a Linux or Windows port needs.
+- **[CONTRIBUTING.md](CONTRIBUTING.md):** how to send a pull request (bring your own firmware, the self-tests, say what ran on a unit). GPL-3.0.
 
 ## The live view (play it in a browser)
 
@@ -80,14 +87,14 @@ The first runs every 32-bit multiply form through the core against a model writt
 cd . && ./op1emu --self-test slots
 ```
 
-It tests a slot's load of half a data register (`Rn.L = W[..]`, `Rn.H = W[..]`) inside a multi-issue instruction whose other parts write the same register: the ten load forms, in each slot, beside an add into the other half, a store of the old half and a load of the other half, against a model of the rule (every part reads the registers as they were before the instruction, and writes the bits it names). Then the firmware's kind of pipelined loop built on it runs through the plain decoder, the decoded cache, the block engine and the JIT, against C. Until 2026-11-28 the load put the register's other half back as it was before the instruction; Box2D's broad phase then kept wrong counts, and TE's tombola stopped on `b2BroadPhase.cpp:218` (`../research/emulator.md`, "The tombola's assert").
+It tests a slot's load of half a data register (`Rn.L = W[..]`, `Rn.H = W[..]`) inside a multi-issue instruction whose other parts write the same register: the ten load forms, in each slot, beside an add into the other half, a store of the old half and a load of the other half, against a model of the rule (every part reads the registers as they were before the instruction, and writes the bits it names). Then the firmware's kind of pipelined loop built on it runs through the plain decoder, the decoded cache, the block engine and the JIT, against C. Until 2026-11-28 the load put the register's other half back as it was before the instruction; Box2D's broad phase then kept wrong counts, and TE's tombola stopped on `b2BroadPhase.cpp:218` (`research/emulator.md`, "The tombola's assert").
 
 - `OP1EMU_SLOT_NOTES=1` makes a run name, once each in `emu.log`, the slots where that rule decides a result (the slot's address: the instruction's + 4 or + 6).
 - `tools/census_slots.py LDR [-v]` lists such instructions in an image (about 29 in the unit's image).
 
 ## The JIT (on unless `--no-jit`)
 
-Hot blocks' runs of instructions run as ARM64 code (`core/bfin-jit.c`; `../research/emulator.md`, "JIT"). The results are the interpreter's, exactly, about 1.5 to 1.7 times faster: the suite, the checkpoint streams and a 46-minute soak with the owner's 23 packs are byte for byte the same (`../emulator-jit/candidate/VERIFY.md`).
+Hot blocks' runs of instructions run as ARM64 code (`core/bfin-jit.c`; `research/emulator.md`, "JIT"). The results are the interpreter's, exactly, about 1.5 to 1.7 times faster: the suite, the checkpoint streams and a 46-minute soak with the owner's 23 packs are byte for byte the same (`../emulator-jit/candidate/VERIFY.md`).
 
 - **Off:** `--no-jit` turns it off. It is also off with `--timing cpu` or `--timing unit` (the cycle model runs the block engine), with `--watch`, and with the debugging options that turn the block engine off.
 - **Counts:** `OP1EMU_FAST_STATS=1` prints the block engine's and the JIT's counts at the stop. With `OP1EMU_JIT_PROF=1` it also prints what the regions ran (the generated code counts it, so it runs a little slower).
@@ -115,7 +122,7 @@ The test's options are environment variables:
 
 ## Realistic timing (`--timing unit`, off unless asked for)
 
-Without it the emulator answers the disk at once and counts GDB's cycles (about one an instruction): what happens is the unit's, how long it takes is not. With `--timing unit` (`src/timing.c`, `src/timing_cpu.c`; `../research/emulator.md`, "Timing"):
+Without it the emulator answers the disk at once and counts GDB's cycles (about one an instruction): what happens is the unit's, how long it takes is not. With `--timing unit` (`src/timing.c`, `src/timing_cpu.c`; `research/emulator.md`, "Timing"):
 
 - **Devices take the unit's time.** A yaffs call, a raw eMMC read or write (the tapes), a CMD6 (answered done, no RSI CRC error), an I2C transfer: the answer is made at once, then the calling thread sleeps in FreeRTOS's own `vTaskDelay` for the nearest ticks (short waits spin in the firmware's busy-wait), so the other threads run meanwhile, as on the unit. One request at a time on the eMMC. The display's TE pulse comes every 17,067 us (the unit's), not 16,667.
 - **The core counts Blackfin+ cycles.** The dynamic branch predictor, the pointer registers' load and move latencies, push and pop a cycle a register, the L1 caches (16 KiB 4-way instructions, 16 KiB 2-way data, 32-byte lines, write-back) in front of L2, the boot ROM and DDR, system register reads. CYCLES, the core timer and every time the firmware measures follow. rom.c's functions cost what the ROM's own code costs under the model (`src/timing_rom.h`, measured with `--rom`).
@@ -129,7 +136,7 @@ cd . && ./run.sh 300 --timing unit --frames 100 --input input/play.txt
 
 ## USB MIDI: talk to the emulated unit as to the real one
 
-Off unless asked for. With it, open-field's door (the install page's protocol), our scripts and zprobe reach the emulated unit over its own USB MIDI, the firmware's real path from TE's USB driver up (`src/usbmidi.c`; `../research/emulator.md`, "USB MIDI"). The real unit may be plugged into this Mac: nothing here ever opens its port, and the emulator's never has "op-1" in its name.
+Off unless asked for. With it, open-field's door (the install page's protocol), our scripts and zprobe reach the emulated unit over its own USB MIDI, the firmware's real path from TE's USB driver up (`src/usbmidi.c`; `research/emulator.md`, "USB MIDI"). The real unit may be plugged into this Mac: nothing here ever opens its port, and the emulator's never has "op-1" in its name.
 
 ```bash
 cd . && ./run.sh 600 --usb-midi-socket /tmp/op1emu-usbmidi.sock
