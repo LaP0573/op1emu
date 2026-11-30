@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>/* served under a path (https://host/op1): its files are relative to it, so the address must end in a slash */
+if (!/\/$|\.html$/.test(location.pathname)) location.replace(location.pathname + '/' + location.search);</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OP-1 field emulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <div id="device" class="device" aria-label="OP-1 field">
+    <div id="svgwrap"></div>
+    <canvas id="screen" width="480" height="216" aria-label="the unit's screen"></canvas>
+    <div id="glare" aria-hidden="true"></div>
+  </div>
+
+  <div id="bar">
+    <div id="status">
+      <span id="st-dot" class="dot"></span>
+      <span id="st-state">connecting</span>
+      <span class="sep"></span>
+      <span class="lbl">unit</span> <span id="st-time" class="num">–</span>
+      <span class="sep"></span>
+      <span class="lbl">speed</span> <span id="st-speed" class="num">–</span>
+      <span class="sep"></span>
+      <span class="lbl">fps</span> <span id="st-fps" class="num">–</span>
+      <span class="sep"></span>
+      <span class="lbl">out</span> <span id="st-level" class="num">–</span>
+      <span class="sep"></span>
+      <span class="lbl">key</span> <span id="st-key" class="num">–</span>
+      <span id="st-sound" class="sound" hidden></span>
+      <span id="st-msg" class="msg"></span>
+    </div>
+    <div id="actions">
+      <button id="btn-sound" type="button" aria-pressed="false" title="play the unit's sound here">sound</button>
+      <a id="btn-wav" class="button" href="audio.wav?seconds=30" download title="the last 30 seconds of the unit's sound, as a WAV">wav</a>
+      <button id="btn-big" type="button" aria-pressed="false" title="show the screen large, pixel for pixel">screen</button>
+      <button id="btn-log" type="button" aria-pressed="false">log</button>
+      <button id="btn-reset" type="button" title="restart the unit from its booted state">restart</button>
+      <button id="btn-help" type="button" title="keys and mouse (? or /)" aria-label="help">?</button>
+    </div>
+  </div>
+
+  <section id="big" hidden>
+    <canvas id="bigscreen" width="480" height="216" aria-label="the unit's screen, large"></canvas>
+  </section>
+
+  <section id="log" hidden>
+    <pre id="log-lines"></pre>
+  </section>
+</main>
+
+<div id="overlay" hidden>
+  <div id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header>
+      <h2 id="sheet-title">Playing the emulator</h2>
+      <button id="btn-close" type="button" aria-label="close">esc</button>
+    </header>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

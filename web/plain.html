@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>/* served under a path (https://host/op1): its files are relative to it, so the address must end in a slash */
+if (!/\/$|\.html$/.test(location.pathname)) location.replace(location.pathname + '/' + location.search);</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OP-1 Field emulator (plain)</title>
+<style>
+  :root { --bg: #1b1c1e; --fg: #d8d8d4; --dim: #8b8c88; --key: #c9cac6; --keyd: #8e8f8b; --gap: 6px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  #screen { display: block; width: 100%; max-width: 960px; aspect-ratio: 480 / 216; margin: 0 auto 12px;
+            image-rendering: pixelated; background: #000; border-radius: 4px; }
+  #status { text-align: center; color: var(--dim); margin-bottom: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row { display: flex; flex-wrap: wrap; gap: var(--gap); justify-content: center; margin-bottom: var(--gap); }
+  button { font: inherit; color: #222; background: var(--key); border: 0; border-radius: 6px; min-width: 52px; height: 38px;
+           padding: 0 8px; cursor: pointer; user-select: none; touch-action: none; }
+  button.down { background: var(--keyd); color: #111; box-shadow: inset 0 2px 4px rgba(0,0,0,.4); }
+  button.black { background: #3a3b3d; color: #ddd; }
+  button.black.down { background: #1c1c1d; }
+  .knob { display: inline-flex; gap: 4px; align-items: center; }
+  .knob span { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+  .tools { display: flex; gap: 10px; justify-content: center; margin-top: 12px; }
+  .note { color: var(--dim); text-align: center; margin-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="screen" width="480" height="216"></canvas>
+  <div id="status">connecting</div>
+  <div class="row" id="knobs"></div>
+  <div class="row" id="r1"></div>
+  <div class="row" id="r2"></div>
+  <div class="row" id="r3"></div>
+  <div class="row" id="black"></div>
+  <div class="row" id="white"></div>
+  <div class="tools"><button id="reset">restart from the booted unit</button></div>
+  <p class="note">Click a key to press it; right-click to hold it (shift, then another key). Keyboard: Z–M and Q–U play
+    the white keys, S D F H J and 2 3 4 6 7 the sharps; F1–F4 synth, drum, tape, mixer; F5–F8 T1–T4; Shift; Space play;
+    Enter stop; Backspace record; arrows octave.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const ctx = $('screen').getContext('2d');
+const img = ctx.createImageData(480, 216);
+let ws, held = new Set(), latched = new Set();
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname.replace(/[^/]*$/, '') + 'ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = async (e) => {
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data);
+      if (m.t === 'status') $('status').textContent = `${m.state}  ·  unit ${(m.unit_ms / 1000).toFixed(1)} s  ·  speed ${(+m.speed).toFixed(2)}×  ·  ${m.fps} frames/s${m.msg ? '  ·  ' + m.msg : ''}`;
+      return;
+    }
+    const buf = await new Response(new Blob([e.data.slice(5)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+    const px = new Uint16Array(buf), d = img.data;
+    for (let i = 0, o = 0; i < px.length; i++, o += 4) {
+      const v = px[i], r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+      d[o] = (r << 3) | (r >> 2); d[o + 1] = (g << 2) | (g >> 4); d[o + 2] = (b << 3) | (b >> 2); d[o + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+  ws.onclose = () => { $('status').textContent = 'disconnected; retrying'; setTimeout(connect, 1000); };
+}
+const send = (m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+function key(n, down) { if (down === held.has(n)) return; down ? held.add(n) : held.delete(n); send({ t: 'key', key: n, down });
+  document.querySelectorAll(`[data-key="${n}"]`).forEach((b) => b.classList.toggle('down', down)); }
+function btn(parent, label, n, black) {
+  const b = document.createElement('button'); b.textContent = label; b.dataset.key = n; if (black) b.className = 'black';
+  b.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; b.setPointerCapture(e.pointerId); if (latched.has(n)) { latched.delete(n); key(n, false); } else key(n, true); });
+  const up = () => { if (!latched.has(n)) key(n, false); };
+  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+  b.addEventListener('contextmenu', (e) => { e.preventDefault(); if (latched.has(n)) { latched.delete(n); key(n, false); } else { latched.add(n); key(n, true); } });
+  $(parent).appendChild(b);
+}
+const knobColours = ['#2f7fc1', '#3c9a5f', '#e4e4e0', '#e2582c'];
+['blue', 'green', 'white', 'orange'].forEach((name, k) => {
+  const w = document.createElement('div'); w.className = 'knob';
+  w.innerHTML = `<span style="background:${knobColours[k]}"></span>`;
+  const minus = document.createElement('button'); minus.textContent = '−'; minus.onclick = () => send({ t: 'turn', knob: k, steps: -1 });
+  const plus = document.createElement('button'); plus.textContent = '+'; plus.onclick = () => send({ t: 'turn', knob: k, steps: 1 });
+  w.append(minus, plus); $('knobs').appendChild(w);
+  w.addEventListener('wheel', (e) => { e.preventDefault(); send({ t: 'turn', knob: k, steps: e.deltaY < 0 ? 1 : -1 }); }, { passive: false });
+  btn('knobs', name + ' press', 61 + k);
+});
+[['help', 0], ['metronome', 1], ['mic', 43], ['COM', 44]].forEach(([l, n]) => btn('r1', l, n));
+[['synth', 2], ['drum', 3], ['tape', 4], ['mixer', 5], ['T1', 6], ['T2', 7], ['T3', 8], ['T4', 9]].forEach(([l, n]) => btn('r2', l, n));
+[['1', 45], ['2', 46], ['3', 47], ['4', 16], ['5', 17], ['6', 18], ['7', 19], ['8', 20], ['seq', 21]].forEach(([l, n]) => btn('r2', l, n));
+[['lift', 10], ['drop', 11], ['split', 12], ['rec', 33], ['play', 34], ['stop', 35], ['oct −', 36], ['oct +', 37], ['shift', 38]].forEach(([l, n]) => btn('r3', l, n));
+const sharps = [['F#3', 13], ['G#3', 14], ['A#3', 15], ['C#4', 32], ['D#4', 22], ['F#4', 23], ['G#4', 24], ['A#4', 25], ['C#5', 26], ['D#5', 27]];
+const whites = [['F3', 39], ['G3', 40], ['A3', 41], ['B3', 42], ['C4', 28], ['D4', 29], ['E4', 30], ['F4', 31], ['G4', 48], ['A4', 49], ['B4', 50], ['C5', 51], ['D5', 52], ['E5', 53]];
+sharps.forEach(([l, n]) => btn('black', l, n, true)); whites.forEach(([l, n]) => btn('white', l, n));
+const kb = { KeyZ: 39, KeyS: 13, KeyX: 40, KeyD: 14, KeyC: 41, KeyF: 15, KeyV: 42, KeyB: 28, KeyH: 32, KeyN: 29, KeyJ: 22, KeyM: 30,
+  KeyQ: 31, Digit2: 23, KeyW: 48, Digit3: 24, KeyE: 49, Digit4: 25, KeyR: 50, KeyT: 51, Digit6: 26, KeyY: 52, Digit7: 27, KeyU: 53,
+  F1: 2, F2: 3, F3: 4, F4: 5, F5: 6, F6: 7, F7: 8, F8: 9, ShiftLeft: 38, ShiftRight: 38, Space: 34, Enter: 35, Backspace: 33,
+  ArrowLeft: 36, ArrowRight: 37, Tab: 0, Backquote: 1 };
+addEventListener('keydown', (e) => { const n = kb[e.code]; if (n === undefined || e.metaKey || e.ctrlKey) return; e.preventDefault(); if (!e.repeat) key(n, true); });
+addEventListener('keyup', (e) => { const n = kb[e.code]; if (n === undefined) return; e.preventDefault(); if (!latched.has(n)) key(n, false); });
+addEventListener('blur', () => { for (const n of [...held]) if (!latched.has(n)) key(n, false); });
+$('reset').onclick = () => send({ t: 'reset' });
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Every mode key in turn, a shot of each: synth, drum, mixer, tape (the real disk), then the tempo screen.
+6000 shot 01-tape
+6500 press 2
+8000 shot 02-synth
+8500 press 3
+10000 shot 03-drum
+10500 press 5
+12000 shot 04-mixer
+12500 press 4
+14000 shot 05-tape
+14500 press 1
+16000 shot 06-tempo

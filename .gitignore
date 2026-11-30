@@ -1,0 +1,17 @@
+op1emu
+*.dSYM
+out*/
+disk/
+disk-invented/
+tapes/
+results/
+pgo/
+stable*/
+syms.txt
+te_glyphs.json
+__pycache__/
+.DS_Store
+# the unit's and TE's files never go in: bring your own
+*.ldr
+*.bin
+*.wav

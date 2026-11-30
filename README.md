@@ -1,0 +1,185 @@
+# op1emu: an emulator of the OP-1 Field
+
+It runs the exact firmware image on the owner's unit (`../unit/install-folder/open-field-os.ldr`, OS 1.7.3 with open-field's loader) on this Mac: the ADSP-BF707's Blackfin+ core, its memory, its interrupts, and the parts of the unit the firmware needs, in high-level emulation where that was quicker. The write-up, with the evidence for every model and hook and what is still missing, is `../research/emulator.md`.
+
+Nothing here touches the unit. This folder is in `.git/info/exclude` and holds things of the unit (its disk's files, its pictures): it never goes into a repository.
+
+## The live view (play it in a browser)
+
+Double-click `./live.command` in Finder: Terminal starts the live view at the owner's normal priority (a start from a background tool's shell runs in a lower band and gets the slow cores on a busy Mac: 59.9 against 91.6 M instructions a second, the same run side by side), stops a live view already on 8020, and opens the page. From a terminal:
+
+```bash
+./live.sh
+```
+
+It runs the tested emulator in `stable/` (replaced only when a build has passed `tools/live_test.mjs` and `tools/page_test.mjs`; `--bin FILE` runs another); with no `stable/`, it builds `./op1emu`. `stable-previous/op1emu` is the stable build before 2026-11-24 15:36 (the fidelity work), kept to go back to: `live.sh --bin stable-previous/op1emu`.
+
+With the owner's capture of the boot ROM the live view runs the ROM's own code: `python3 -I tools/live_server.py --rom ../unit/capture/2026-11-24/memory/rom.bin` (one server at a time on 8020). The unit's clock in the live view is the Mac's local time.
+
+Then open http://localhost:8020/. The page draws the whole OP-1 Field (an original drawing, `web/make_device.py`) with the unit's screen live in it. Click a key to press it, right-click to hold it (shift, then another key; right-click again to let go); the computer's keyboard plays too (`?` on the page lists it). Wheel or drag an encoder to turn it, click it to press it. "sound" plays the unit's output through the browser, "wav" downloads its last 30 s, "restart" gives a fresh unit from the booted state at once. The status line shows the unit's time, its speed against real time, the unit's own frames a second (15 to 60: it leaves frames out when the host falls behind), the output level, and the last key with whether the unit took it.
+
+`live.sh` builds `op1emu`, makes `disk/` if there is none, and runs `tools/live_server.py`: it boots the image once (about 15 s, the start screen shows while it boots), keeps the booted emulator, and forks a fresh session from it for every restart. Each session works in `out/live/s-PID/` (its own copy of the disk, `boot.log`, `emu.log`, `audio.wav`). `research/emulator.md`, "The live view", has the details, the key map with its evidence and the speed.
+
+```bash
+cd . && node tools/live_test.mjs ws://localhost:8020/ws out/live-test 5 --fresh
+```
+
+```bash
+cd . && node tools/page_test.mjs http://localhost:8020/ results/live-view
+```
+
+The first drives a session over the WebSocket (modes, tape play and stop, sound, the mixer's meters, notes, five restarts); the second plays the real page in headless Chrome (shift + metronome opens meter's page, the wheel turns the blue knob) and keeps screenshots.
+
+## Build and run
+
+```bash
+cd . && make
+```
+
+```bash
+cd . && /opt/homebrew/bin/python3.12 -I tools/make_disk.py
+```
+
+```bash
+cd . && ./run.sh 300 --max 40000000000 --frames 100 --input input/meter-page.txt
+```
+
+`make_disk.py` builds `disk/` from the newest complete copy of the unit's disk (`../unit/dump/<date>/storage-*`, with the tapes' audio from `tapes/` when the owner's export is there: `tools/make_tapes.py`); `--invented` makes the old stand-in instead. `run.sh SECONDS [options]` copies `disk/` to `out/disk` and boots; the firmware's log lines go to `out/stdout.txt` and `out/boot.log`, the emulator's own notes to `out/emu.log`, the stop's registers and FreeRTOS's tasks to `out/stderr.txt`, the screen to `out/frame.raw`, the screen every 100 ms of the unit's time (when it changed) to `out/frames/`, the input script's `shot` lines to `out/shots/`:
+
+```bash
+cd . && ../scripts/.venv/bin/python tools/frames_png.py out/shots out/shots
+```
+
+`run.sh` empties nothing but `out/disk`; copy a run worth keeping to `results/` before the next one.
+
+The input script (`--input FILE`, `input/*.txt`): one event a line, `TIME_MS down|up|press KEY`, `TIME_MS turn KNOB STEPS`, `TIME_MS shot NAME`, `TIME_MS jack in|out` (a cable into or out of the line jack). Key numbers: 0 help, 1 metronome, 2..5 synth drum tape mixer, 6..9 the keys under the screen, 38 shift, 54..57 the knobs' clicks; knobs 0 blue .. 3 red.
+
+```bash
+cd . && /opt/homebrew/bin/python3.12 -I tools/logdiff.py out/boot.log ../unit/logs/2026-11-23_22-45-29/log_2026-11-23_22.43.52_0.txt
+```
+
+Options of `op1emu`: `--live SOCKET`, `--live-fork-ms MS` and `--live-frames auto|full` (the live view; auto leaves display frames out when the host falls behind), `--no-dcache` (decode every instruction each time, as before the cache), `--no-sport` (no sound: the audio thread never runs, as before 2026-11-24), `--sport-sid N`, `--audio-raw FILE` (every block SPORT0 sends, 8 slots of 32 bits a frame), `--line-in FILE.wav` (the WAV as the line input, looped: receive slots 2/3, a mono file the left only; a cable goes into the line jack at 5 s, which switches the source to line in as on the unit; `--line-in-start MS`, `--line-in-jack MS` (0 no cable); script lines `TIME jack in|out`; `out-linein/README.txt`), `--max N` instructions, `--break PC`, `--trap LO:HI` (stop when the PC enters a range), `--trace-from N`, `--watch LO[:HI]` (log writes into a range), `--mmr-all`, `--disk DIR`, `--frames MS`, `--input FILE`, `--json-keys` (log the JSON members the firmware asks for), `--log-call ADDR`, `--rom-trace ADDR`, `--loop-mode N`, `-v`, `--rom FILE` (the boot ROM's own code from the owner's capture, `../unit/capture/<date>/memory/rom.bin`, in place of `src/rom.c`; rom.c stays the default), `--no-cplb` (the CPLBs not checked), `--rtc host|now|YYYY-MM-DDTHH:MM:SS` (the unit's clock: the Mac's local time at every read, or from a start; without it 1970, repeatable), `--dump-at MS DIR` (at MS of the unit's time, the capture's memory regions and screen in its formats, for `tools/capture_diff.py`). `--usb-midi-socket PATH`, `--usb-midi-port NAME` (the USB MIDI link, above), `--kb-handler` (keys through the keyboard controller's handler), `--restart N` (the unit's restart boots it again, N times at most). `./op1emu --decode-test FILE` runs each instruction form of FILE once and lists the ones the core refuses.
+
+Self-tests (research/emulator.md, "Fidelity against the unit"):
+
+```bash
+cd . && ./op1emu --self-test mult
+```
+
+```bash
+cd . && ./op1emu --rom-compare ../unit/capture/2026-11-24/memory/rom.bin 2000
+```
+
+The first runs every 32-bit multiply form through the core against a model written from the Blackfin+ Programming Reference; the second calls each function of `src/rom.c` and the ROM's own code on the same inputs and lists what differs (`--rom-call ROM ADDR R0 R1 R2 R3` makes one call).
+
+```bash
+cd . && ./op1emu --self-test slots
+```
+
+It tests a slot's load of half a data register (`Rn.L = W[..]`, `Rn.H = W[..]`) inside a multi-issue instruction whose other parts write the same register: the ten load forms, in each slot, beside an add into the other half, a store of the old half and a load of the other half, against a model of the rule (every part reads the registers as they were before the instruction, and writes the bits it names). Then the firmware's kind of pipelined loop built on it runs through the plain decoder, the decoded cache, the block engine and the JIT, against C. Until 2026-11-28 the load put the register's other half back as it was before the instruction; Box2D's broad phase then kept wrong counts, and TE's tombola stopped on `b2BroadPhase.cpp:218` (`../research/emulator.md`, "The tombola's assert").
+
+- `OP1EMU_SLOT_NOTES=1` makes a run name, once each in `emu.log`, the slots where that rule decides a result (the slot's address: the instruction's + 4 or + 6).
+- `tools/census_slots.py LDR [-v]` lists such instructions in an image (about 29 in the unit's image).
+
+## The JIT (on unless `--no-jit`)
+
+Hot blocks' runs of instructions run as ARM64 code (`core/bfin-jit.c`; `../research/emulator.md`, "JIT"). The results are the interpreter's, exactly, about 1.5 to 1.7 times faster: the suite, the checkpoint streams and a 46-minute soak with the owner's 23 packs are byte for byte the same (`../emulator-jit/candidate/VERIFY.md`).
+
+- **Off:** `--no-jit` turns it off. It is also off with `--timing cpu` or `--timing unit` (the cycle model runs the block engine), with `--watch`, and with the debugging options that turn the block engine off.
+- **Counts:** `OP1EMU_FAST_STATS=1` prints the block engine's and the JIT's counts at the stop. With `OP1EMU_JIT_PROF=1` it also prints what the regions ran (the generated code counts it, so it runs a little slower).
+
+Its own test runs each form it translates against the interpreter, then random programs through the whole engine, JIT off and on, and compares everything:
+
+```bash
+cd . && ./op1emu --self-test jit 100000
+```
+
+The test's options are environment variables:
+
+- `OP1EMU_JST_SEED=N`: another seed.
+- `OP1EMU_JST_THRESH=16`: compile at a block's 16th entry, as a real run does.
+- `OP1EMU_JST_LB=1`: both loops at one instruction, and long counts.
+- `OP1EMU_JST_RTI=1`: interrupts that return.
+- `OP1EMU_JST_MMR=1`: pointers at the core timer and the CEC.
+- `OP1EMU_JST_SLOTMV=1`: loop-register moves in multi-issue slots.
+- `OP1EMU_JST_ALONE=0`: part 2 only.
+- `OP1EMU_JST_PROG="W ..."`: one given program, with `_BASE`, `_LB0`, `_LT0`, `_LC0` and the like.
+- `OP1EMU_JST_WORDS="W ..."`: given words alone.
+- `OP1EMU_JST_DUMP=DIR`: a differing program's whole start goes to DIR. `OP1EMU_JST_REPLAY=FILE` runs it again, and with `OP1EMU_JST_MIN=1` also makes it smaller.
+
+`--self-test jitdump W0 W1 ...` compiles one block and writes its code to `jitdump.bin`, for `llvm-mc --disassemble -triple=aarch64`.
+
+## Realistic timing (`--timing unit`, off unless asked for)
+
+Without it the emulator answers the disk at once and counts GDB's cycles (about one an instruction): what happens is the unit's, how long it takes is not. With `--timing unit` (`src/timing.c`, `src/timing_cpu.c`; `../research/emulator.md`, "Timing"):
+
+- **Devices take the unit's time.** A yaffs call, a raw eMMC read or write (the tapes), a CMD6 (answered done, no RSI CRC error), an I2C transfer: the answer is made at once, then the calling thread sleeps in FreeRTOS's own `vTaskDelay` for the nearest ticks (short waits spin in the firmware's busy-wait), so the other threads run meanwhile, as on the unit. One request at a time on the eMMC. The display's TE pulse comes every 17,067 us (the unit's), not 16,667.
+- **The core counts Blackfin+ cycles.** The dynamic branch predictor, the pointer registers' load and move latencies, push and pop a cycle a register, the L1 caches (16 KiB 4-way instructions, 16 KiB 2-way data, 32-byte lines, write-back) in front of L2, the boot ROM and DDR, system register reads. CYCLES, the core timer and every time the firmware measures follow. rom.c's functions cost what the ROM's own code costs under the model (`src/timing_rom.h`, measured with `--rom`).
+- `--timing dev` or `--timing cpu` turns on one half; `--tp NAME=VALUE` sets a parameter (emu.log lists them all with their meaning); `--timing-log` logs every device wait.
+
+It changes how threads interleave, so outputs differ from a run without it: that is the point (speedlock 1's race shows only with it). It runs two to three times slower than without it (meant for batch runs; the live view drops frames).
+
+```bash
+cd . && ./run.sh 300 --timing unit --frames 100 --input input/play.txt
+```
+
+## USB MIDI: talk to the emulated unit as to the real one
+
+Off unless asked for. With it, open-field's door (the install page's protocol), our scripts and zprobe reach the emulated unit over its own USB MIDI, the firmware's real path from TE's USB driver up (`src/usbmidi.c`; `../research/emulator.md`, "USB MIDI"). The real unit may be plugged into this Mac: nothing here ever opens its port, and the emulator's never has "op-1" in its name.
+
+```bash
+cd . && ./run.sh 600 --usb-midi-socket /tmp/op1emu-usbmidi.sock
+```
+
+```bash
+node ../scripts/unit_packs.mjs --socket /tmp/op1emu-usbmidi.sock
+```
+
+```bash
+node ../scripts/save_logs.mjs --socket /tmp/op1emu-usbmidi.sock
+```
+
+```bash
+node ./tools/usbmidi_probe.mjs /tmp/op1emu-usbmidi.sock shot /tmp/emu-shot.png
+```
+
+- `--usb-midi-socket PATH`: a Unix socket; one client at a time talks raw MIDI bytes both ways (what an app sends to the unit's port, what the unit sends back). No system-wide port. `%p` in PATH is the process id. The scripts' `--socket PATH` uses it; `save_logs.mjs` then writes into the system's temporary folder (`op1emu-logs/`), never `unit/logs/`.
+- `--usb-midi-port NAME`: a CoreMIDI virtual port named NAME for this Mac's apps (Chrome's Web MIDI, the install page with `http://localhost:8010/?port=NAME`, LOCAL ONLY). A name holding "op-1", "op1" or "op 1" is refused. Every app sees it while the emulator runs (Ableton Live too): make it only for a while, and stop the emulator after. The scripts' `--port NAME` takes the port of exactly that name.
+- `tools/usbmidi_door.mjs SOCKET hello|list|install FILE [NAME]|restart|soak SECONDS`: the door's whole change (a pack sent, checked, committed, applied after the restart, checked again) and a soak test, with the install page's own client.
+- With the link on, keys from a script go in through the keyboard controller's own handler (`--kb-handler`, which the door's confirm page needs: T1 is key 6), and the unit's restart boots it again on the same disk (`--restart N`; the logs before are kept as `boot-before-K.log`). An input script line `when "TEXT" +MS press 6` presses T1 MS after the first log line holding TEXT, e.g. `when "the confirm page is asked for" +1500 press 6`.
+- The live view: `python3 -I tools/live_server.py --usb-midi` (the running session's socket at `out/live/usbmidi.sock`) or `--usb-midi-port OPF-EMU`.
+
+## Files
+
+| File | What |
+| --- | --- |
+| `core/bfin-sim.c`, `core/bfin-sim.h` | GDB 14.2's Blackfin instruction semantics (GPL-3) with the Blackfin+ forms added; every change is marked `open-field emulator` |
+| `core/sim-main.h`, `core/emu_bus.h`, `core/defs.h`, `core/ansidecl.h` | The stand-in for GDB's sim framework: the bus, no tracing |
+| `src/emu.c` | Memory map, the LDR boot stream, the core event controller, the core timer, events, the MMR store and its log, hooks, the run loop |
+| `src/devices.c` | SEC (system interrupts), CGU (clocks), PINT2 (the display's TE pulse, 60 Hz) |
+| `src/rom.c` | The BF707 boot ROM's library (soft float, division, libc, libm, the ctype tables) in C |
+| `src/hle_fs.c` | The disk: yaffs2's functions answered from `out/disk` |
+| `src/hle_dev.c` | Devices answered at a function: the SPI flash, I2C (the codec, the class-D), the keyboard controller's key map |
+| `src/hle_input.c` | Keys and knobs from a script, handed to the key thread through the firmware's own functions; screenshots |
+| `src/hle.c` | The firmware's log (to stdout), its asserts, FreeRTOS's tasks, `--frames`, `--json-keys` |
+| `tools/ldr.py`, `census.py`, `census_d800.py`, `census_slots.py`, `find_abs.py`, `imm_scan.py`, `rom_calls.py`, `api_surface.py`, `strings_in.py`, `ctx.sh` | Reading the firmware: the boot stream, the Blackfin+ forms, constants, calls into the ROM, a module's callers, the texts a stretch of code uses, the code around an address |
+| `tools/make_disk.py` | Builds `disk/` from the unit's listing, its pictures and the pack files that match its log |
+| `tools/frame_png.py`, `tools/frames_png.py`, `tools/logdiff.py` | The screen as a PNG (one, or a folder of them); the boot log against the unit's |
+| `src/selftest.c` | `--self-test mult`, `--self-test slots`, `--rom-compare`, `--rom-call`: the core's 32-bit multiplies against the reference's rules, a slot's half-register load beside another write of the register, rom.c against the ROM's own code |
+| `core/bfin-fast.c`, `core/bfin-fast-gen.c`, `tools/gen_fast.py` | The block engine: blocks of decoded instructions, threaded handlers (`--no-fast` turns it off; `--self-test fast`) |
+| `core/bfin-jit.c`, `core/bfin-jit-a64.h` | The JIT under the block engine: hot runs of instructions as ARM64 code (`--no-jit`; `--self-test jit`); an A64 emitter written from the Arm ARM |
+| `tools/capture_diff.py` | A capture of the unit's memory against a `--dump-at` dump: L1, scratch, L2 byte by byte, DDR page by page, classified |
+| `src/usbmidi.c`, `tools/usbmidi_door.mjs`, `tools/usbmidi_probe.mjs` | The USB MIDI link (`--usb-midi-socket`, `--usb-midi-port`): TE's USB MIDI events answered and raised as the unit's USB interrupt does; the door's and zprobe's clients over its socket |
+| `src/timing.c`, `src/timing_cpu.c`, `src/timing_rom.h` | `--timing unit`: the devices' waits (eMMC, yaffs, CMD6, I2C, the TE pulse) and the Blackfin+ cycle model (predictor, pointer latencies, caches, memory); the boot ROM functions' measured cycles |
+| `src/live.c` | `--live SOCKET`: frames, sound and status out, keys in, paced to the wall clock; the booted emulator forks a session per connection |
+| `live.sh`, `tools/live_server.py` | The live view: the page and its WebSocket at http://localhost:8020/ |
+| `web/` | The page: `index.html`, `app.js`, `style.css`, the device drawing (`make_device.py` writes `device.svg`), `keymap.json` (key numbers), `plain.html` (a plain fallback) |
+| `tools/live_test.mjs`, `tools/page_test.mjs` | Tests of the live view: over its WebSocket, and in headless Chrome |
+| `tools/make_tapes.py` | The tapes' audio on the emulated eMMC (`disk/.emmc.img`) from the owner's export in `tapes/` |
+| `pgo/op1emu.profdata` | The profile the build is optimised with (`make pgo` makes it again) |
+| `tapes/` | The owner's export of the unit's tapes: private, read only |
+| `tools/standin_content.py` | The invented factory content and tapes (`make_disk.py` calls it) |
+| `input/` | Input scripts |
+| `results/` | Runs kept: their logs and screens |
+| `seed/` | Files the firmware itself wrote in the emulator, kept to seed the disk (an empty tape block map) |
+| `disk/`, `out/` | The disk and the outputs. Of the unit: keep here |

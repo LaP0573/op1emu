@@ -1,0 +1,17 @@
+# The tape screen; the stock tempo screen (the metronome key) as a control; back with the tape key; then meter's
+# page (shift + the metronome key), the blue knob 3 steps on it, closed again. Times in ms of the unit's time.
+5500 shot 01-tape
+6000 press 1
+7500 shot 02-tempo
+8000 press 4
+9000 shot 03-tape-after-tempo
+9500 down 38
+9600 press 1
+9800 up 38
+11000 shot 04-meter-page
+11500 turn 0 3
+12500 shot 05-meter-page-blue-3
+13000 down 38
+13100 press 1
+13300 up 38
+14500 shot 06-tape-again

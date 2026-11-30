@@ -1,0 +1,349 @@
+{
+ "keys": {
+  "help": {
+   "key": 0,
+   "label": "help",
+   "proved": true
+  },
+  "metronome": {
+   "key": 1,
+   "label": "metronome",
+   "proved": true
+  },
+  "synth": {
+   "key": 2,
+   "label": "synth",
+   "proved": true
+  },
+  "drum": {
+   "key": 3,
+   "label": "drum",
+   "proved": true
+  },
+  "tape": {
+   "key": 4,
+   "label": "tape",
+   "proved": true
+  },
+  "mixer": {
+   "key": 5,
+   "label": "mixer",
+   "proved": true
+  },
+  "t1": {
+   "key": 6,
+   "label": "T1",
+   "proved": true
+  },
+  "t2": {
+   "key": 7,
+   "label": "T2",
+   "proved": true
+  },
+  "t3": {
+   "key": 8,
+   "label": "T3",
+   "proved": true
+  },
+  "t4": {
+   "key": 9,
+   "label": "T4",
+   "proved": true
+  },
+  "lift": {
+   "key": 10,
+   "label": "lift",
+   "proved": true
+  },
+  "drop": {
+   "key": 11,
+   "label": "drop",
+   "proved": true
+  },
+  "split": {
+   "key": 12,
+   "label": "split",
+   "proved": true
+  },
+  "s1": {
+   "key": 45,
+   "label": "1",
+   "proved": false
+  },
+  "s2": {
+   "key": 46,
+   "label": "2",
+   "proved": true
+  },
+  "s3": {
+   "key": 47,
+   "label": "3",
+   "proved": false
+  },
+  "s4": {
+   "key": 16,
+   "label": "4",
+   "proved": true
+  },
+  "s5": {
+   "key": 17,
+   "label": "5",
+   "proved": false
+  },
+  "s6": {
+   "key": 18,
+   "label": "6",
+   "proved": false
+  },
+  "s7": {
+   "key": 19,
+   "label": "7",
+   "proved": false
+  },
+  "s8": {
+   "key": 20,
+   "label": "8",
+   "proved": true
+  },
+  "seq": {
+   "key": 21,
+   "label": "sequencer",
+   "proved": true
+  },
+  "rec": {
+   "key": 33,
+   "label": "record",
+   "proved": true
+  },
+  "play": {
+   "key": 34,
+   "label": "play",
+   "proved": true
+  },
+  "stop": {
+   "key": 35,
+   "label": "stop",
+   "proved": true
+  },
+  "oct_down": {
+   "key": 36,
+   "label": "octave down",
+   "proved": true
+  },
+  "oct_up": {
+   "key": 37,
+   "label": "octave up",
+   "proved": true
+  },
+  "shift": {
+   "key": 38,
+   "label": "shift",
+   "proved": true
+  },
+  "mic": {
+   "key": 43,
+   "label": "input (mic)",
+   "proved": true
+  },
+  "com": {
+   "key": 44,
+   "label": "COM",
+   "proved": true
+  },
+  "p0": {
+   "key": 39,
+   "label": "F3",
+   "proved": true,
+   "piano": 0,
+   "black": false
+  },
+  "p1": {
+   "key": 13,
+   "label": "F#3",
+   "proved": false,
+   "piano": 1,
+   "black": true
+  },
+  "p2": {
+   "key": 40,
+   "label": "G3",
+   "proved": false,
+   "piano": 2,
+   "black": false
+  },
+  "p3": {
+   "key": 14,
+   "label": "G#3",
+   "proved": false,
+   "piano": 3,
+   "black": true
+  },
+  "p4": {
+   "key": 41,
+   "label": "A3",
+   "proved": false,
+   "piano": 4,
+   "black": false
+  },
+  "p5": {
+   "key": 15,
+   "label": "A#3",
+   "proved": false,
+   "piano": 5,
+   "black": true
+  },
+  "p6": {
+   "key": 42,
+   "label": "B3",
+   "proved": false,
+   "piano": 6,
+   "black": false
+  },
+  "p7": {
+   "key": 28,
+   "label": "C4",
+   "proved": true,
+   "piano": 7,
+   "black": false
+  },
+  "p8": {
+   "key": 32,
+   "label": "C#4",
+   "proved": false,
+   "piano": 8,
+   "black": true
+  },
+  "p9": {
+   "key": 29,
+   "label": "D4",
+   "proved": false,
+   "piano": 9,
+   "black": false
+  },
+  "p10": {
+   "key": 22,
+   "label": "D#4",
+   "proved": false,
+   "piano": 10,
+   "black": true
+  },
+  "p11": {
+   "key": 30,
+   "label": "E4",
+   "proved": false,
+   "piano": 11,
+   "black": false
+  },
+  "p12": {
+   "key": 31,
+   "label": "F4",
+   "proved": false,
+   "piano": 12,
+   "black": false
+  },
+  "p13": {
+   "key": 23,
+   "label": "F#4",
+   "proved": false,
+   "piano": 13,
+   "black": true
+  },
+  "p14": {
+   "key": 48,
+   "label": "G4",
+   "proved": false,
+   "piano": 14,
+   "black": false
+  },
+  "p15": {
+   "key": 24,
+   "label": "G#4",
+   "proved": false,
+   "piano": 15,
+   "black": true
+  },
+  "p16": {
+   "key": 49,
+   "label": "A4",
+   "proved": false,
+   "piano": 16,
+   "black": false
+  },
+  "p17": {
+   "key": 25,
+   "label": "A#4",
+   "proved": false,
+   "piano": 17,
+   "black": true
+  },
+  "p18": {
+   "key": 50,
+   "label": "B4",
+   "proved": false,
+   "piano": 18,
+   "black": false
+  },
+  "p19": {
+   "key": 51,
+   "label": "C5",
+   "proved": false,
+   "piano": 19,
+   "black": false
+  },
+  "p20": {
+   "key": 26,
+   "label": "C#5",
+   "proved": false,
+   "piano": 20,
+   "black": true
+  },
+  "p21": {
+   "key": 52,
+   "label": "D5",
+   "proved": false,
+   "piano": 21,
+   "black": false
+  },
+  "p22": {
+   "key": 27,
+   "label": "D#5",
+   "proved": false,
+   "piano": 22,
+   "black": true
+  },
+  "p23": {
+   "key": 53,
+   "label": "E5",
+   "proved": false,
+   "piano": 23,
+   "black": false
+  }
+ },
+ "knobs": [
+  {
+   "name": "blue",
+   "colour": "blue",
+   "press": 61,
+   "click": 54
+  },
+  {
+   "name": "green",
+   "colour": "green",
+   "press": 62,
+   "click": 55
+  },
+  {
+   "name": "white",
+   "colour": "white",
+   "press": 63,
+   "click": 56
+  },
+  {
+   "name": "orange",
+   "colour": "orange",
+   "press": 64,
+   "click": 57
+  }
+ ],
+ "note": "knob 0..3 = blue, green, white, orange; 'press' is sent for a mouse press on an encoder (down, then up). proved: the firmware's response seen in the emulator (research/emulator.md, 'Keys'); the others follow the OP-1's key scan order."
+}

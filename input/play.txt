@@ -1,0 +1,13 @@
+# The tape: play for three seconds, stop; record and lift/drop/split are left alone (they change the tape).
+6000 shot 01-tape-stopped
+6500 press 34
+7500 shot 02-playing-1s
+9500 shot 03-playing-3s
+10000 press 35
+11000 shot 04-stopped
+11500 press 36
+12000 shot 05-octave-down
+12500 press 37
+13000 shot 06-octave-up
+13500 press 0
+14500 shot 07-help

@@ -1,0 +1,4 @@
+# The stock tempo screen and back: a control for how screens are cleared.
+5500 shot 01-tape
+6000 press 1
+7000 shot 02-tempo
