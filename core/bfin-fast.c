@@ -655,4 +655,8 @@ bfin_fast_selftest (int rounds)
 }
 
 /* emulator-jit */
+#if defined(__aarch64__) && defined(__APPLE__)
 #include "bfin-jit.c"
+#else
+#include "bfin-jit-none.c"
+#endif

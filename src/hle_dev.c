@@ -7,8 +7,10 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <errno.h>
+#ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
+#endif
 #include "emu.h"
 
 static void ret (u32 v) { DREG (0) = v; PCREG = RETSREG; }
@@ -217,6 +219,9 @@ static int h_fm_tune_wait (u32 pc, void *a)
 int emu_restart_max = -1, emu_restarted;
 static void restart_now (void *arg)
 {
+#ifndef __APPLE__
+  emu_stop ("restart: not on this host yet");
+#else
   char *const *argv = *_NSGetArgv ();
   int argc = *_NSGetArgc ();
   char exe[1024];
@@ -254,6 +259,7 @@ static void restart_now (void *arg)
   usbmidi_before_exec ();
   execv (exe, nv);
   emu_stop ("restart: could not run the emulator again (%s)", strerror (errno));
+#endif
 }
 #define QUIT_SEND_RETURN 0x8c0b2c16   /* the quit path's call of the send (0x8c0b2c0e): other 0x51s go on at the start */
 static int h_ctl_send (u32 pc, void *a)
