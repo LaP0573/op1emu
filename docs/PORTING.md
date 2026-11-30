@@ -84,7 +84,7 @@ Checked on Windows 11, x86-64 (a Ryzen 9 9950X3D), clang 19.1.5, Python 3.13, No
 - The server stopped with Ctrl-C: it and its two emulators were gone at once. The server killed: its session and its spare ended by themselves within a second, six times of six.
 - `tools/page_test.mjs` was not run: it starts Chrome from its macOS path and plays a pack this disk does not have.
 
-Not compared with a Mac's run yet. A disk whose `.emmc.img` holds a unit's tapes was not tried here: how long its copy takes for each session is not known.
+Not compared with a Mac's run yet. A disk whose `.emmc.img` holds a tape recording is not served well yet: Python's copy of a folder writes a sparse file's holes out (a 2 GiB file with 1 MiB of data took 2 GiB as a copy here, Python 3.13), so each emulator's copy of such a disk would take the image's whole length, 14.5 GB for the recording above. The server needs a copy that keeps the holes.
 
 ## Scripts and tools
 

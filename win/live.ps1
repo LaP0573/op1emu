@@ -15,7 +15,11 @@ $root = Split-Path -Parent $PSScriptRoot
 function Resolve-Given([string]$p) {
     if (-not $p) { return $null }
     if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path (Get-Location).ProviderPath $p }
-    return [System.IO.Path]::GetFullPath($p)
+    $p = [System.IO.Path]::GetFullPath($p)
+    # A folder's name loses the backslash at its end ("D:\" keeps its own): Windows PowerShell 5.1 hands a quoted
+    # argument that ends in one to a program with the closing quote eaten, and the arguments after it run into it.
+    if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
+    return $p
 }
 $ldrFull = Resolve-Given $Ldr
 $diskFull = Resolve-Given $Disk
