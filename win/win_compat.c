@@ -189,6 +189,16 @@ int win_run_child (const char *exe, char *const *argv)
   si.hStdOutput = GetStdHandle (STD_OUTPUT_HANDLE);
   si.hStdError = GetStdHandle (STD_ERROR_HANDLE);
   PROCESS_INFORMATION pi = { 0 };
+  /* The child inherits every handle that may be inherited, and the C runtime opens files that way: it would hold this
+     run's files open for as long as it lives, and an open file cannot be renamed or deleted here. So the files lose
+     that mark first, and only the three standard handles go to the child. (They are still open if the child cannot
+     be made: the run then ends with its line in the log.) */
+  _invalid_parameter_handler old = _set_thread_local_invalid_parameter_handler (quiet_invalid);
+  for (int fd = 3; fd < 8192; fd++) {
+    intptr_t h = _get_osfhandle (fd);
+    if (h != -1 && h != -2) SetHandleInformation ((HANDLE) h, HANDLE_FLAG_INHERIT, 0);
+  }
+  _set_thread_local_invalid_parameter_handler (old);
   if (!CreateProcessA (exe, line, 0, 0, TRUE, CREATE_SUSPENDED, 0, 0, &si, &pi)) { free (line); return -1; }
   free (line);
   let_go_of_files ();                               /* the child is made but does not run yet */
