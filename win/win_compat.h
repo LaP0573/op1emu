@@ -64,4 +64,8 @@ typedef int pid_t;
 #define CLOCK_MONOTONIC 1
 int clock_gettime (int clock, struct timespec *t);
 
+/* the live view (src/live.c): a wait in microseconds, to the millisecond here */
+typedef unsigned useconds_t;
+int usleep (useconds_t us);
+
 #endif

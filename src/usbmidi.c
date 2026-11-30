@@ -59,6 +59,7 @@
 #ifdef __APPLE__
 #include <dlfcn.h>
 #endif
+#define SOCK_WHO "usbmidi"
 #include "sock.h"
 #include "emu.h"
 
@@ -385,7 +386,7 @@ static void pace (void)
     if (ahead <= 0.001) return;
     double s = ahead > 0.02 ? 0.02 : ahead;
     int fd = client >= 0 ? client : pipe_rd;
-    sock_poll_in (fd, (int) (s * 1000 + 0.5));
+    sock_wait (fd, 0, (int) (s * 1000 + 0.5));
     poll_io ();
   }
 }

@@ -125,6 +125,62 @@ void win_sparse (int fd)
   if (h != -1 && h != -2) DeviceIoControl ((HANDLE) h, FSCTL_SET_SPARSE, 0, 0, 0, 0, &got, 0);
 }
 
+/* ---- the live view (src/live.c) */
+#include <mmsystem.h>
+#include <tlhelp32.h>
+
+int usleep (useconds_t us)
+{
+  Sleep ((us + 999) / 1000);
+  return 0;
+}
+
+/* The process that started this one, kept open so that its end can be seen: a spare emulator that waits for its
+   session ends when the server is gone (the other hosts ask getppid). */
+static HANDLE parent_proc;
+static int parent_is_gone;
+
+static void parent_watch (void)
+{
+  DWORD me = GetCurrentProcessId (), ppid = 0;
+  HANDLE snap = CreateToolhelp32Snapshot (TH32CS_SNAPPROCESS, 0);
+  if (snap != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32 e = { sizeof e };
+    for (BOOL ok = Process32First (snap, &e); ok; ok = Process32Next (snap, &e))
+      if (e.th32ProcessID == me) { ppid = e.th32ParentProcessID; break; }
+    CloseHandle (snap);
+  }
+  if (!ppid) return;
+  HANDLE h = OpenProcess (SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ppid);
+  if (!h) {         /* no such process any more: gone. Any other refusal: it cannot be watched, and is never "gone" */
+    if (GetLastError () == ERROR_INVALID_PARAMETER) parent_is_gone = 1;
+    return;
+  }
+  /* a process id is given out again once its process has ended: a process made after this one is not the parent */
+  FILETIME c1, c2, x, k, u;
+  if (GetProcessTimes (h, &c1, &x, &k, &u) && GetProcessTimes (GetCurrentProcess (), &c2, &x, &k, &u) &&
+      CompareFileTime (&c1, &c2) > 0) {
+    CloseHandle (h);
+    parent_is_gone = 1;
+    return;
+  }
+  parent_proc = h;
+}
+
+/* Called once when the live view starts. Sleep and a socket wait's timeout move in steps of 15.6 ms unless a program
+   asks for finer ones, and the live view keeps pace with the clock in waits of a millisecond or two: 1 ms steps. */
+void win_live_init (void)
+{
+  timeBeginPeriod (1);
+  parent_watch ();
+}
+
+int win_parent_gone (void)
+{
+  if (parent_is_gone) return 1;
+  return parent_proc && WaitForSingleObject (parent_proc, 0) == WAIT_OBJECT_0;
+}
+
 /* ---- the unit's restart (src/hle_dev.c) */
 int win_self_path (char *buf, size_t size)
 {

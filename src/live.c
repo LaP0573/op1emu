@@ -21,24 +21,34 @@
  * between instruction slices); when the host cannot keep up the unit runs slower, and at most 250 ms of lag is made
  * up later. Nothing here changes what the emulator computes: no event is added (the checks run between
  * instructions and inside IDLE's existing skip), only the host's sleeping.
+ *
+ * The socket is a Unix socket's path or tcp:PORT (127.0.0.1 only; src/sock.h). With --live-spare the emulator does
+ * not wait for the server before it boots: it boots unseen, and connections are served from the fork point on.
+ * Windows has no fork: there the booted process is itself the one session it serves ("sessions" below), and the
+ * server keeps a second emulator booted as a spare, so a restart still takes no boot.
  */
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <poll.h>
 #include <sys/clonefile.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#endif
 #include "emu.h"
+#define SOCK_WHO "live"
+#include "sock.h"
 
 int emu_live;                       /* --live given */
+int live_spare;                     /* --live-spare: the emulator does not wait for the server before it boots */
 static char sock_path[512];
 static u64 fork_at_ms = 6000;
 static int listen_fd = -1, conn = -1;
@@ -63,11 +73,12 @@ static size_t olen, ocap;
 static void flush_out (void)
 {
   while (olen && conn >= 0) {
-    ssize_t w = write (conn, obuf, olen);
+    ssize_t w = sock_write (conn, obuf, olen);
     if (w > 0) { memmove (obuf, obuf + w, olen - w); olen -= w; continue; }
     if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
     LOG ("live: the connection is gone (%s)\n", w < 0 ? strerror (errno) : "closed");
-    close (conn); conn = -1; olen = 0;
+    sock_close (conn); conn = -1; olen = 0;
+    if (session) emu_stop ("live: the connection is gone");     /* as when a read finds it gone (read_in) */
     return;
   }
 }
@@ -252,7 +263,7 @@ static void read_in (void)
 {
   if (conn < 0) return;
   for (;;) {
-    ssize_t r = read (conn, ibuf + ilen, sizeof ibuf - 1 - ilen);
+    ssize_t r = sock_read (conn, ibuf + ilen, sizeof ibuf - 1 - ilen);
     if (r > 0) {
       ilen += r;
       char *nl;
@@ -268,7 +279,7 @@ static void read_in (void)
     }
     if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
       LOG ("live: the server closed the connection\n");
-      close (conn); conn = -1;
+      sock_close (conn); conn = -1;
       if (session) emu_stop ("live: the server closed the session");
     }
     return;
@@ -280,12 +291,10 @@ static void wait_io (double secs)
 {
   if (secs > 0) slept += secs;
   if (conn < 0) { if (secs > 0) usleep ((useconds_t) (secs * 1e6)); return; }
-  struct pollfd p = { conn, POLLIN | (olen ? POLLOUT : 0), 0 };
   int ms = (int) (secs * 1000 + 0.5);
-  if (poll (&p, 1, ms < 0 ? 0 : ms) > 0) {
-    if (p.revents & (POLLIN | POLLHUP | POLLERR)) read_in ();
-    if (p.revents & POLLOUT) flush_out ();
-  }
+  int r = sock_wait (conn, olen != 0, ms < 0 ? 0 : ms);
+  if (r & 1) read_in ();
+  if (r & 2) flush_out ();
 }
 
 /* ---------------------------------------------------------------- pacing */
@@ -333,6 +342,7 @@ static void pace_to (u64 t)
 
 /* ---------------------------------------------------------------- sessions */
 
+#ifndef _WIN32
 static void become_session (int fd)
 {
   conn = fd;
@@ -424,6 +434,64 @@ static void fork_point (void)
   session = 0;
   zygote ();
 }
+#else
+/* Windows has no fork: the process that booted is itself the one session it serves, on the disk and in the folder it
+   was started with (--disk, --out: whoever starts it gives each emulator its own; nothing is copied or opened again
+   here). At the fork point it keeps the boot's connection when it has one, as the first session does on the other
+   hosts. Started with --live-spare it has none and waits there, frozen at the booted moment, for the one connection
+   it will serve: the live server keeps one such spare, so a restart still takes no boot (tools/live_server.py). */
+int win_parent_gone (void);         /* win/win_compat.c: the process that started this one has ended */
+
+static void become_session (int fd)
+{
+  conn = fd;
+  sock_sndbuf (conn, 4 << 20);
+  sock_nonblock (conn);
+  if (listen_fd >= 0) { sock_close (listen_fd); listen_fd = -1; }
+  session = (int) getpid ();
+  LOG ("live: session %d from the unit's %.3f s, disk %s\n", session, (double) emu_time / CCLK_HZ, emu_disk_dir);
+  char p[800];
+  snprintf (p, sizeof p, "%s/audio.wav", emu_out_dir);
+  wav = fopen (p, "w+b");
+  wav_frames = wav_hdr_at = 0;
+  wav_header ();
+  sport_out = live_sound;
+  state = "running";
+  paced = 1;
+  if (live_frame_skip) {
+    extern int (*te_gate) (void);
+    te_gate = live_te_gate;
+    skip_n = 1; skip_wall0 = wall (); skip_slept0 = slept; skip_time0 = emu_time;
+  }
+  wall0 = wall ();
+  unit0 = emu_time;
+  stat_wall0 = wall0; stat_time0 = emu_time; stat_insns0 = emu_insns;
+  sent_hash = 0;
+  frame_check (1);
+  status (1);
+}
+
+static void fork_point (void)
+{
+  fflush (stdout);
+  if (emu_log) fflush (emu_log);
+  extern void hle_boot_log_flush (void);
+  hle_boot_log_flush ();
+  if (conn >= 0) {
+    state = "ready";
+    status (1);
+  } else {
+    LOG ("live: booted at the unit's %.3f s; waiting for the session's connection on %s\n", (double) emu_time / CCLK_HZ, sock_path);
+    fflush (emu_log);
+    sock_nonblock (listen_fd);
+    while (conn < 0) {
+      if (sock_wait (listen_fd, 0, 1000) & 1) conn = sock_accept (listen_fd);
+      if (conn < 0 && win_parent_gone ()) _exit (0);        /* the server is gone */
+    }
+  }
+  become_session (conn);
+}
+#endif
 
 /* ---------------------------------------------------------------- the run loop's calls */
 
@@ -469,21 +537,21 @@ void live_init (const char *path, u64 fork_ms)
   emu_live = 1;
   fork_at_ms = fork_ms;
   snprintf (sock_path, sizeof sock_path, "%s", path);
-  unlink (sock_path);
-  listen_fd = socket (AF_UNIX, SOCK_STREAM, 0);
-  struct sockaddr_un a = { .sun_family = AF_UNIX };
-  snprintf (a.sun_path, sizeof a.sun_path, "%s", sock_path);
-  if (listen_fd < 0 || bind (listen_fd, (struct sockaddr *) &a, sizeof a) || listen (listen_fd, 8)) {
-    perror (sock_path);
-    exit (2);
-  }
+  listen_fd = sock_listen (sock_path, 8);
+  if (listen_fd < 0) { perror (sock_path); exit (2); }
+#ifdef SIGPIPE
   signal (SIGPIPE, SIG_IGN);
-  fprintf (stderr, "live: waiting for the server on %s\n", sock_path);
-  conn = accept (listen_fd, 0, 0);
-  if (conn < 0) { perror ("accept"); exit (2); }
-  int sz = 4 << 20;
-  setsockopt (conn, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
-  fcntl (conn, F_SETFL, fcntl (conn, F_GETFL) | O_NONBLOCK);
+#endif
+#ifdef _WIN32
+  { void win_live_init (void); win_live_init (); }      /* win/win_compat.c: waits of a millisecond, the parent's handle */
+#endif
+  if (!live_spare) {
+    fprintf (stderr, "live: waiting for the server on %s\n", sock_path);
+    conn = sock_accept (listen_fd);
+    if (conn < 0) { perror ("accept"); exit (2); }
+    sock_sndbuf (conn, 4 << 20);
+    sock_nonblock (conn);
+  } else fprintf (stderr, "live: a spare: it boots unseen, and sessions are served on %s\n", sock_path);
   extern void hle_input_live_init (void);
   hle_input_live_init ();
   hook_add (0x8c0e0bf4, h_frame_handed, 0, "live: a frame handed to the display");

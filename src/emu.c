@@ -1462,6 +1462,7 @@ int main (int argc, char **argv)
     else if (!strcmp (argv[i], "--line-in-start") && i + 1 < argc) { extern u64 emu_line_in_start_ms; emu_line_in_start_ms = strtoull (argv[++i], 0, 0); }
     else if (!strcmp (argv[i], "--sport-sid") && i + 1 < argc) { extern int emu_sport_sid; emu_sport_sid = atoi (argv[++i]); }
     else if (!strcmp (argv[i], "--live-fork-ms") && i + 1 < argc) live_fork_ms = strtoull (argv[++i], 0, 0);
+    else if (!strcmp (argv[i], "--live-spare")) { extern int live_spare; live_spare = 1; }
     else if (!strcmp (argv[i], "--checkpoint") && i + 2 < argc) {
       ckpt_f = fopen (argv[++i], "w"); ckpt_every = strtoull (argv[++i], 0, 0);
       if (i + 1 < argc && argv[i + 1][0] != '-' && strchr (argv[i + 1], '.') == 0) ckpt_mem_every = strtoull (argv[++i], 0, 0);

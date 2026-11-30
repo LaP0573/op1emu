@@ -1,4 +1,5 @@
-/* The few socket calls src/usbmidi.c makes, under names of their own so that its call sites read the same on every host.
+/* The few socket calls src/usbmidi.c and src/live.c make, under names of their own so that their call sites read the same
+ * on every host.
  * An address is a Unix socket's path (POSIX hosts only) or "tcp:PORT" (127.0.0.1 only, any host). On POSIX each call is
  * the one call the code made before (read, write, close, accept, fcntl, setsockopt, poll); on Windows they are Winsock's,
  * and set errno as the call sites test it: nothing to read or a full send buffer is -1 with EAGAIN, a closed peer on
@@ -10,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+
+#ifndef SOCK_WHO
+#define SOCK_WHO "socket"        /* whose lines these are: the file that includes this says so first */
+#endif
 
 static int sock_tcp_port (const char *addr)          /* the port of "tcp:PORT"; 0 when addr is not that, -1 when the port is wrong */
 {
@@ -30,7 +35,7 @@ static void sock_start (void)
 {
   WSADATA d;
   if (sock_started) return;
-  if (WSAStartup (MAKEWORD (2, 2), &d)) { fprintf (stderr, "usbmidi: Winsock could not be started\n"); exit (2); }
+  if (WSAStartup (MAKEWORD (2, 2), &d)) { fprintf (stderr, SOCK_WHO ": Winsock could not be started\n"); exit (2); }
   sock_started = 1;
 }
 static void sock_seterr (void)
@@ -42,7 +47,7 @@ static int sock_listen (const char *addr, int backlog)
 {
   int port = sock_tcp_port (addr);
   if (!port) {
-    fprintf (stderr, "usbmidi: a Unix socket's path is not taken on Windows: use tcp:PORT\n");
+    fprintf (stderr, SOCK_WHO ": a Unix socket's path is not taken on Windows: use tcp:PORT\n");
     errno = EINVAL;
     return -1;
   }
@@ -84,10 +89,14 @@ static void sock_close (int fd) { closesocket ((SOCKET) fd); }
 static void sock_nonblock (int fd) { u_long on = 1; ioctlsocket ((SOCKET) fd, FIONBIO, &on); }
 static void sock_cloexec (int fd) { SetHandleInformation ((HANDLE) (SOCKET) fd, HANDLE_FLAG_INHERIT, 0); }
 static void sock_sndbuf (int fd, int bytes) { setsockopt ((SOCKET) fd, SOL_SOCKET, SO_SNDBUF, (const char *) &bytes, sizeof bytes); }
-static void sock_poll_in (int fd, int ms)
+/* Waits up to ms for fd. Returns 1 when there is something to read (or the other side is gone), 2 when out was asked
+   and the socket takes bytes again, 3 for both, 0 for neither. With no socket (fd < 0) it only waits. */
+static int sock_wait (int fd, int out, int ms)
 {
-  WSAPOLLFD p = { (SOCKET) fd, POLLIN, 0 };
-  WSAPoll (&p, 1, ms);
+  if (fd < 0) { if (ms > 0) Sleep (ms); return 0; }       /* WSAPoll returns at once on no socket, where poll waits */
+  WSAPOLLFD p = { (SOCKET) fd, POLLIN | (out ? POLLOUT : 0), 0 };
+  if (WSAPoll (&p, 1, ms) <= 0) return 0;
+  return ((p.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0);
 }
 static void sock_remove (const char *addr) { }       /* nothing to remove: no Unix socket's file */
 
@@ -118,7 +127,7 @@ static int sock_listen (const char *addr, int backlog)
   }
   struct sockaddr_un a = { .sun_family = AF_UNIX };
   if (strlen (addr) >= sizeof a.sun_path) {
-    fprintf (stderr, "usbmidi: the socket's path is too long (a Unix socket's path has at most %d bytes): %s\n",
+    fprintf (stderr, SOCK_WHO ": the socket's path is too long (a Unix socket's path has at most %d bytes): %s\n",
              (int) sizeof a.sun_path - 1, addr);
     exit (2);
   }
@@ -135,10 +144,13 @@ static void sock_close (int fd) { close (fd); }
 static void sock_nonblock (int fd) { fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) | O_NONBLOCK); }
 static void sock_cloexec (int fd) { fcntl (fd, F_SETFD, FD_CLOEXEC); }
 static void sock_sndbuf (int fd, int bytes) { setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes); }
-static void sock_poll_in (int fd, int ms)
+/* Waits up to ms for fd. Returns 1 when there is something to read (or the other side is gone), 2 when out was asked
+   and the socket takes bytes again, 3 for both, 0 for neither. With no socket (fd < 0) it only waits. */
+static int sock_wait (int fd, int out, int ms)
 {
-  struct pollfd p = { fd, POLLIN, 0 };
-  poll (&p, 1, ms);
+  struct pollfd p = { fd, POLLIN | (out ? POLLOUT : 0), 0 };
+  if (poll (&p, 1, ms) <= 0) return 0;
+  return ((p.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0);
 }
 static void sock_remove (const char *addr) { if (strncmp (addr, "tcp:", 4)) unlink (addr); }
 #endif
