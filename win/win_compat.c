@@ -114,6 +114,17 @@ int clock_gettime (int clock, struct timespec *t)
   return 0;
 }
 
+/* ---- the eMMC image (src/hle_dev.c)
+   A tape's audio is written many GiB into the file, with nothing before it. Other hosts' file systems leave such
+   holes out by themselves; NTFS does so only for a file marked sparse, and else writes every byte up to there (a
+   first tape recording made a file of 14.5 GB, and the unit stood still while it grew). */
+void win_sparse (int fd)
+{
+  DWORD got;
+  intptr_t h = _get_osfhandle (fd);
+  if (h != -1 && h != -2) DeviceIoControl ((HANDLE) h, FSCTL_SET_SPARSE, 0, 0, 0, 0, &got, 0);
+}
+
 /* ---- the unit's restart (src/hle_dev.c) */
 int win_self_path (char *buf, size_t size)
 {

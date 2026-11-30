@@ -139,6 +139,9 @@ static int emmc_fd (void)
   char p[700];
   snprintf (p, sizeof p, "%s/.emmc.img", emu_disk_dir);
   fd = open (p, O_RDWR | O_CREAT, 0644);
+#ifdef _WIN32
+  { void win_sparse (int fd); if (fd >= 0) win_sparse (fd); }   /* win/win_compat.c: NTFS leaves the holes out only when told */
+#endif
   snprintf (open_dir, sizeof open_dir, "%s", emu_disk_dir);
   return fd;
 }
