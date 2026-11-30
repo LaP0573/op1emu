@@ -194,3 +194,4 @@ node ./tools/usbmidi_probe.mjs /tmp/op1emu-usbmidi.sock shot /tmp/emu-shot.png
 | `results/` | Runs kept: their logs and screens |
 | `seed/` | Files the firmware itself wrote in the emulator, kept to seed the disk (an empty tape block map) |
 | `disk/`, `out/` | The disk and the outputs. Of the unit: keep here |
+| `tools/audio_ab/` | Audio A/B between pack changes: two boots from fresh disk copies with the same line input, compared sample for sample and by figures, with blind files (`tools/audio_ab/README.md`) |
