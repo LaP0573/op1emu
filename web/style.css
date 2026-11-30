@@ -8,6 +8,7 @@
   --accent: #e2522a;
   --ok: #7fb58a;
   --warn: #d8b25a;
+  --latch: #ff6a3d;
   --bad: #e2522a;
   /* device width: the window's width, at most 1600 px, and short windows keep the bar in view */
   --dev-w: min(calc(100vw - 48px), 1600px, calc((100vh - 128px) * 2.8256));
@@ -91,6 +92,7 @@ html, body {
 .key.down .shade { opacity: 1; }
 .knob.down .mov { transform: translate(0, .18px) scale(.965); }
 .knob.down .shade { opacity: 1; }
+.ctl.latched .mov { filter: drop-shadow(0 0 .35px var(--latch)) drop-shadow(0 0 .35px var(--latch)); }
 .volknob, .ctl.unbound { cursor: default; }
 
 /* ---------------------------------------------------------------- status bar */
@@ -120,6 +122,7 @@ html, body {
 #status .msg.alert { color: var(--warn); }
 #status .sound { color: var(--ink-faint); margin-left: 6px; }
 #st-key.waiting { color: var(--warn); }
+#st-key.held { color: var(--latch); }
 .dot {
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--ink-faint);

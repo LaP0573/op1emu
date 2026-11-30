@@ -39,8 +39,27 @@
   const holders = new Map();    // key number -> Set of holder ids
   const keyEls = new Map();     // key number -> [element]
 
+  // A latched key is drawn with a ring, and the status bar names shift and every latched key while they are down:
+  // a turn with shift down is another turn to the unit (in its sound list, shift + blue moves the sounds, not the
+  // folders, and the drum list hides the sounds), and a latch left on looks like a knob gone wrong.
   function paint(key, down) {
-    for (const el of keyEls.get(key) || []) el.classList.toggle('down', down);
+    const latched = down && isLatched(key);
+    for (const el of keyEls.get(key) || []) { el.classList.toggle('down', down); el.classList.toggle('latched', latched); }
+    showKey();
+  }
+  let keyText = '';             // the status bar's last key, as the server told it
+  function heldNote() {
+    const names = [];
+    for (const [name, e] of Object.entries((keymap && keymap.keys) || {})) {
+      if (e && holders.has(e.key) && (name === 'shift' || isLatched(e.key))) names.push(isLatched(e.key) ? name + ' latched' : name + ' held');
+    }
+    return names.join(', ');
+  }
+  function showKey() {
+    const held = heldNote();
+    if (!ui.key) return;
+    ui.key.textContent = held ? (keyText ? `${held} · ${keyText}` : held) : (keyText || '–');
+    ui.key.classList.toggle('held', !!held);
   }
   function hold(key, who) {
     if (key == null) return;
@@ -48,15 +67,31 @@
     if (!set) holders.set(key, (set = new Set()));
     if (set.has(who)) return;
     set.add(who);
-    if (set.size === 1) { send({ t: 'key', key, down: true }); paint(key, true); }
+    if (set.size === 1) send({ t: 'key', key, down: true });
+    paint(key, true);
   }
   function release(key, who) {
     const set = holders.get(key);
     if (!set || !set.delete(who)) return;
-    if (set.size === 0) { holders.delete(key); send({ t: 'key', key, down: false }); paint(key, false); }
+    if (set.size === 0) { holders.delete(key); send({ t: 'key', key, down: false }); }
+    paint(key, holders.has(key));
   }
   function isLatched(key) { const s = holders.get(key); return !!(s && s.has('latch')); }
   function toggleLatch(key) { if (isLatched(key)) release(key, 'latch'); else hold(key, 'latch'); }
+  // A latch is for one action (a sticky modifier): it lets go by itself after the next key pressed and let go, knob
+  // click, or knob turn. A turn is every step until the knob rests for LATCH_TURN_MS, so a whole wheel or drag
+  // gesture is one turn. A second right-click lets a latch go before that. For shift over several actions, hold
+  // the computer's Shift key.
+  const LATCH_TURN_MS = 400;
+  let latchTimer = 0;
+  function spendLatches(except) {
+    clearTimeout(latchTimer); latchTimer = 0;
+    for (const key of [...holders.keys()]) if (key !== except && isLatched(key)) release(key, 'latch');
+  }
+  function spendLatchesSoon() {
+    clearTimeout(latchTimer);
+    latchTimer = setTimeout(spendLatches, LATCH_TURN_MS);
+  }
   function releaseAll() {
     for (const key of [...holders.keys()]) {
       holders.delete(key);
@@ -66,8 +101,9 @@
     kbdHeld.clear();
   }
   function forgetAll() {           // the server went away: clear without sending
-    for (const key of [...holders.keys()]) paint(key, false);
+    const keys = [...holders.keys()];
     holders.clear();
+    for (const key of keys) paint(key, false);
     kbdHeld.clear();
   }
 
@@ -79,6 +115,7 @@
   function turn(i, steps) {
     if (!steps) return;
     send({ t: 'turn', knob: i, steps });
+    spendLatchesSoon();
     knobAngle[i] += steps * 15;
     if (knobRot[i]) knobRot[i].setAttribute('transform', `rotate(${knobAngle[i]})`);
   }
@@ -167,7 +204,9 @@
     });
     const end = (e) => {
       if (swallow.delete(e.pointerId)) return;
+      const held = holders.has(key) && holders.get(key).has('ptr' + e.pointerId);
       release(key, 'ptr' + e.pointerId);
+      if (held) spendLatches(key);
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
@@ -202,10 +241,10 @@
       drag = null;
       clearTimeout(d.timer);
       const press = knobPress(i);
-      if (d.held) release(press, 'kptr');
+      if (d.held) { release(press, 'kptr'); spendLatches(press); }
       else if (!d.moved && press != null && e.type === 'pointerup') {
         hold(press, 'kclick');
-        setTimeout(() => release(press, 'kclick'), 90);
+        setTimeout(() => { release(press, 'kclick'); spendLatches(press); }, 90);
       }
     };
     el.addEventListener('pointerup', end);
@@ -293,6 +332,7 @@
     e.preventDefault();
     kbdHeld.delete(e.code);
     release(key, 'kbd:' + e.code);
+    if (!/^Shift/.test(e.code)) spendLatches(key);
   }
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -343,7 +383,7 @@
       `<section><h3>${title}</h3><table>${rows.join('')}</table></section>`).join('');
     html += `<section class="wide"><h3>Mouse</h3>
       <p>Click a key to press it; it stays down while the button is held.</p>
-      <p>Right-click a key to latch it down, and click it again to let go: right-click shift, then click the metronome key.</p>
+      <p>Right-click a key to latch it down for the next action: right-click shift, then click the metronome key. The latch lets go by itself after that key, knob click or knob turn; a second right-click lets it go before. A latched key has a ring and the status bar names it. For shift over several actions, hold the computer’s Shift key.</p>
       <p>On an encoder: the wheel or a drag up and down turns it, a click presses it, a long click holds it.</p>
       <p>${kb('?')} or ${kb('/')} opens this page, ${kb('Esc')} closes it.</p>
       <p>The button “screen” shows the unit’s screen large, pixel for pixel. The volume knob sets the level of the sound this page plays (wheel or drag); on the unit it works after the firmware, so the unit itself is not told.</p>
@@ -383,7 +423,8 @@
     if (s.last != null || s.sent != null) {
       const waiting = (s.kq || 0) + (s.pending || 0);
       const what = s.last || s.sent || '–';
-      ui.key.textContent = waiting ? `${what.replace(/ at \d+ ms$/, '')} · ${waiting} waiting` : what.replace(/ at \d+ ms$/, '') + (s.last ? ' · taken' : '');
+      keyText = waiting ? `${what.replace(/ at \d+ ms$/, '')} · ${waiting} waiting` : what.replace(/ at \d+ ms$/, '') + (s.last ? ' · taken' : '');
+      showKey();
       ui.key.classList.toggle('waiting', waiting > 0 && (s.stuck_ms || 0) >= 1000);
     }
     if (s.tx_peak_db != null) {

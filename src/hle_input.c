@@ -12,6 +12,13 @@
  * thread. A turn adds 2 a step to the knob's counter and gives the semaphore. The UART and the PSoC's own message
  * are not modelled; the keyboard state the firmware keeps (+0x823c of the controller's object) does not change.
  *
+ * A step is a detent (checked against the firmware 2026-11-30): the reader of the controller's messages (0x8fc8b5c0)
+ * hands a turn's knob (0..3, blue first) and signed counts to the accumulate 0x8c0b294c, which adds them to the
+ * knob's word under a lock, and gives; it keeps nothing else for a turn. Two counts are one detent of 1024, and the
+ * key thread hands the shown controller the knob's number, plus 4 while shift (38) is down. So a turn sent with shift
+ * down is another turn: in TE's sound list shift + blue walks the sounds, not the folders. TE's lists move a row per
+ * four detents (their own divisor).
+ *
  * The script, one event a line, times in ms of the unit's time since the start:
  *   8000 down 38          a key goes down (key numbers: module/build_r6e_card.h, Op1fInput: 0 help, 1 metronome,
  *   8100 up 38            2..5 synth drum tape mixer, 6..9 the keys under the screen, 38 shift, 54..57 the knobs'

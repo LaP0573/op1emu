@@ -3,8 +3,9 @@
 //   node tools/page_test.mjs [http://localhost:8020/] [out folder]
 //
 // Restarts the session (the page's restart button), latches shift with a right-click, clicks the metronome key
-// (meter's page must open: the screen changes and the page sends 38 down, 1 down, 1 up), turns the blue knob with
-// the mouse wheel, closes the page again, and keeps a screenshot of the whole page after each step.
+// (meter's page must open: the screen changes and the page sends 38 down, 1 down, 1 up, 38 up: a latch is for one
+// action and lets go by itself), turns the blue knob with the mouse wheel, latches shift again and closes the page,
+// and keeps a screenshot of the whole page after each step.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 
@@ -76,6 +77,7 @@ const sent = await js(`window.op1.sent.slice(${sentBefore}).map((m) => JSON.stri
 check('shift latched + metronome click sends 38 down, 1 down, 1 up', JSON.stringify(sent).includes('\\"key\\":38') &&
       JSON.stringify(sent).includes('\\"key\\":1,\\"down\\":true') && JSON.stringify(sent).includes('\\"key\\":1,\\"down\\":false'), sent.join(' '));
 check("meter's page appears (the screen changed)", hMeter !== h);
+check('the latch let go after the click', !(await js(`document.querySelector('.key[data-name="shift"]').classList.contains('down')`)));
 await shot('page-live-2-meter-page');
 
 h = await screenHash();
@@ -87,9 +89,11 @@ check('the blue knob turned by the wheel changes the page', hTurn !== h);
 await shot('page-live-3-meter-blue-knob');
 
 h = await screenHash();
+await click('.key[data-name="shift"]', 'right');         // latch shift again: it lets go after the click
+await sleep(300);
 await click('.key[data-name="metronome"]');
 await sleep(300);
-await click('.key[data-name="shift"]', 'right');         // let shift go
+check('the latch let go again', !(await js(`document.querySelector('.key[data-name="shift"]').classList.contains('down')`)));
 const hBack = await waitScreenChange(h);
 await sleep(1500);
 check("shift + metronome again closes meter's page", hBack !== h);
