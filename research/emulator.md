@@ -64,7 +64,7 @@ Options of `op1emu`: `--max N` instructions, `--break PC`, `--trap LO:HI`, `--tr
 emulator/live.sh
 ```
 
-- http://localhost:8020/ on this Mac. On the tailnet: at `/op1/` of the Mac's tailnet name (added with `tailscale serve --bg --set-path /op1 8020`; the install page's `tailscale serve --bg 8010` at `/` is unchanged; `tailscale serve --https=443 --set-path /op1 off` removes only ours). The page puts the trailing slash itself when it is opened at `/op1`.
+- http://localhost:8020/ on this Mac. The page puts the trailing slash itself when it is opened at `/op1`.
 - `http://localhost:8020/plain.html`: the same live screen with plain buttons, no drawing.
 - The page: the device is an original vector drawing (`emulator/web/make_device.py` writes `device.svg`; reference photos were only looked at, nothing of them is in it), the screen a 480 x 216 canvas where the display sits (nearest-neighbour at 1 device pixel per unit pixel or more; the "screen" button shows it large, pixel for pixel). Click = press; right-click = hold (latch) and right-click again to let go; the computer's Shift holds shift; wheel or drag turns an encoder, a click presses it. The keyboard map is on the page's `?` sheet (tracker layout: Z..M / S D F H J for F3..E4, Q..U / 2 3 4 6 7 for F4..E5; F1..F4 modes, F5..F8 T1..T4, Space play, Enter stop, Backspace record, arrows octave).
 - Status line: state, the unit's time, speed against real time, frames a second, the output's level ("out", dBFS), the last key handed in and whether the key thread took it ("· taken", or "· N waiting"). When the key thread leaves a key waiting for more than 2 s the line says where it waits and to restart.
