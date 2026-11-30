@@ -6,6 +6,10 @@ Nothing here touches the unit. This folder is in `.git/info/exclude` and holds t
 
 ## The live view (play it in a browser)
 
+
+https://github.com/user-attachments/assets/80c95a90-4d30-42ba-b2d9-668b8a619b4e
+
+
 Double-click `./live.command` in Finder: Terminal starts the live view at the owner's normal priority (a start from a background tool's shell runs in a lower band and gets the slow cores on a busy Mac: 59.9 against 91.6 M instructions a second, the same run side by side), stops a live view already on 8020, and opens the page. From a terminal:
 
 ```bash
