@@ -51,15 +51,15 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
-#include <dlfcn.h>
 #include <time.h>
 #include <unistd.h>
 #include <ctype.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
+#include "sock.h"
 #include "emu.h"
 
 const char *emu_usbmidi_socket, *emu_usbmidi_port;
@@ -162,14 +162,14 @@ static char sock_path[600];
 static void client_gone (const char *why)
 {
   if (client < 0) return;
-  close (client); client = -1;
+  sock_close (client); client = -1;
   q_clear (&txq);
   LOG ("usbmidi: %.3f s: the socket's client is gone (%s)\n", (double) emu_time / CCLK_HZ, why);
 }
 
 static void sock_open (void)
 {
-  if (listen_fd >= 0) close (listen_fd);            /* after a fork: the parent's, not ours to unlink */
+  if (listen_fd >= 0) sock_close (listen_fd);       /* after a fork: the parent's, not ours to unlink */
   listen_fd = -1;
   client_gone ("a new process");
   sock_pid = getpid ();
@@ -178,26 +178,21 @@ static void sock_open (void)
     if (s[0] == '%' && s[1] == 'p') { p += sprintf (p, "%d", (int) sock_pid); s++; }
     else *p++ = *s;
   *p = 0;
-  struct sockaddr_un a = { .sun_family = AF_UNIX };
-  if (strlen (sock_path) >= sizeof a.sun_path) {
-    fprintf (stderr, "usbmidi: the socket's path is too long (a Unix socket's path has at most %d bytes): %s\n",
-             (int) sizeof a.sun_path - 1, sock_path);
-    exit (2);
-  }
-  snprintf (a.sun_path, sizeof a.sun_path, "%s", sock_path);
-  unlink (sock_path);
-  listen_fd = socket (AF_UNIX, SOCK_STREAM, 0);
-  if (listen_fd < 0 || bind (listen_fd, (struct sockaddr *) &a, sizeof a) || listen (listen_fd, 4)) {
+  listen_fd = sock_listen (sock_path, 4);           /* a path too long for a Unix socket stops there, with its line */
+  if (listen_fd < 0) {
     perror (sock_path);
     exit (2);
   }
-  fcntl (listen_fd, F_SETFL, fcntl (listen_fd, F_GETFL) | O_NONBLOCK);
-  fcntl (listen_fd, F_SETFD, FD_CLOEXEC);
+  sock_nonblock (listen_fd);
+  sock_cloexec (listen_fd);
+#ifdef SIGPIPE
   signal (SIGPIPE, SIG_IGN);
+#endif
   LOG ("usbmidi: the link listens on %s\n", sock_path);
   fprintf (stderr, "usbmidi: the unit's USB MIDI on the socket %s\n", sock_path);
 }
 
+#ifdef __APPLE__
 /* CoreMIDI, loaded only for --usb-midi-port. Its read procedure runs on CoreMIDI's own thread: it only writes the bytes
    into a pipe, which the emulator's thread reads. */
 typedef u32 MIDIRef;
@@ -286,6 +281,13 @@ static void cm_send (const u8 *b, size_t n)
   }
   if (u.l.numPackets) cm.received (cm.src, &u.l);
 }
+#else
+/* no CoreMIDI on this host: --usb-midi-port is refused at the start (usbmidi_init) */
+static struct { pid_t pid; } cm;
+static void cm_close (void) { }
+static void cm_open (void) { }
+static void cm_send (const u8 *b, size_t n) { }
+#endif
 
 /* the unit's MIDI bytes to the host */
 static void to_host (const u8 *b, size_t n)
@@ -299,7 +301,7 @@ static void to_host (const u8 *b, size_t n)
 static void flush_client (void)
 {
   while (client >= 0 && q_size (&txq)) {
-    ssize_t w = write (client, txq.b + txq.at, q_size (&txq));
+    ssize_t w = sock_write (client, txq.b + txq.at, q_size (&txq));
     if (w > 0) { q_drop (&txq, w); continue; }
     if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
     client_gone (w < 0 ? strerror (errno) : "closed");
@@ -325,21 +327,20 @@ static void poll_io (void)
   transports ();
   if (emu_usbmidi_socket && listen_fd >= 0) {
     for (;;) {                                        /* a new connection: the first one in, the others told no */
-      int c = accept (listen_fd, 0, 0);
+      int c = sock_accept (listen_fd);
       if (c < 0) break;
-      if (client >= 0) { close (c); LOG ("usbmidi: a second client refused (one at a time)\n"); continue; }
+      if (client >= 0) { sock_close (c); LOG ("usbmidi: a second client refused (one at a time)\n"); continue; }
       client = c;
-      fcntl (client, F_SETFL, fcntl (client, F_GETFL) | O_NONBLOCK);
-      fcntl (client, F_SETFD, FD_CLOEXEC);
-      int sz = 1 << 20;
-      setsockopt (client, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+      sock_nonblock (client);
+      sock_cloexec (client);
+      sock_sndbuf (client, 1 << 20);
       LOG ("usbmidi: %.3f s: a client connected to %s\n", (double) emu_time / CCLK_HZ, sock_path);
       void usbmidi_pace_restart (void);
       usbmidi_pace_restart ();
     }
     u8 buf[16384];
     while (client >= 0) {
-      ssize_t r = read (client, buf, sizeof buf);
+      ssize_t r = sock_read (client, buf, sizeof buf);
       if (r > 0 && !configured) {                /* before the host has configured the device a Mac has no port to send
                                                     to: what a client writes then is dropped (after a restart too) */
         static u64 early;
@@ -355,6 +356,7 @@ static void poll_io (void)
     }
     flush_client ();
   }
+#ifdef __APPLE__
   if (pipe_rd >= 0) {
     u8 buf[16384];
     for (;;) {
@@ -365,6 +367,7 @@ static void poll_io (void)
       rx_bytes += r;
     }
   }
+#endif
 }
 
 /* ---------------------------------------------------------------- pacing (batch runs only: the live view paces itself) */
@@ -382,8 +385,7 @@ static void pace (void)
     if (ahead <= 0.001) return;
     double s = ahead > 0.02 ? 0.02 : ahead;
     int fd = client >= 0 ? client : pipe_rd;
-    struct pollfd p = { fd, POLLIN, 0 };
-    poll (&p, 1, (int) (s * 1000 + 0.5));
+    sock_poll_in (fd, (int) (s * 1000 + 0.5));
     poll_io ();
   }
 }
@@ -555,6 +557,12 @@ void usbmidi_init (void)
              emu_usbmidi_port);
     exit (2);
   }
+#ifndef __APPLE__
+  if (emu_usbmidi_port) {
+    fprintf (stderr, "usbmidi: --usb-midi-port needs CoreMIDI: on this host use --usb-midi-socket\n");
+    exit (2);
+  }
+#endif
   emu_usbmidi_on = 1;
   extern int emu_kb_handler, emu_restart_max;
   emu_kb_handler = 1;                            /* keys through the controller's handler: the door's T1 (hle_input.c) */
@@ -574,7 +582,8 @@ void usbmidi_before_exec (void)
 {
   if (!emu_usbmidi_on) return;
   usbmidi_report ();
-  if (client >= 0) { flush_client (); close (client); client = -1; }
+  if (client >= 0) { flush_client (); sock_close (client); client = -1; }
+  if (listen_fd >= 0) { sock_close (listen_fd); listen_fd = -1; }   /* the next start listens on the same address */
   cm_close ();
 }
 
@@ -586,5 +595,5 @@ void usbmidi_report (void)
        (unsigned long long) rx_bytes, (unsigned long long) msgs_in, (unsigned long long) rx_usb,
        (unsigned long long) rx_calls, (unsigned long long) tx_bytes, (unsigned long long) tx_calls,
        (unsigned long long) msgs_out, (unsigned long long) isr_entries, configured);
-  if (listen_fd >= 0 && sock_pid == getpid ()) unlink (sock_path);
+  if (listen_fd >= 0 && sock_pid == getpid ()) sock_remove (sock_path);
 }

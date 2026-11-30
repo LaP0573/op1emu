@@ -61,7 +61,7 @@ function png(frame, rows = 216) {
 
 const [path, cmd, a1] = process.argv.slice(2);
 if (!path || !cmd) { console.log("usage: node usbmidi_probe.mjs SOCKET hello | log [n] | shot OUT.png"); process.exit(2); }
-const sock = await new Promise((ok, no) => { const s = net.createConnection({ path }); s.once("connect", () => ok(s)); s.once("error", no); });
+const sock = await new Promise((ok, no) => { const s = /^tcp:\d+$/.test(path) ? net.connect(Number(path.slice(4)), "127.0.0.1") : net.createConnection({ path }); s.once("connect", () => ok(s)); s.once("error", no); });
 const waiting = new Map();
 let sysex = null;
 sock.on("data", (buf) => {

@@ -58,4 +58,10 @@ int op1_setvbuf (FILE *f, char *buf, int mode, size_t size);
 #define timegm _mkgmtime
 #define localtime_r(tp, out) (localtime_s ((out), (tp)) ? (struct tm *) 0 : (out))
 
+/* the USB MIDI link (src/usbmidi.c): the monotonic clock and the process id */
+typedef int pid_t;
+#define getpid _getpid
+#define CLOCK_MONOTONIC 1
+int clock_gettime (int clock, struct timespec *t);
+
 #endif

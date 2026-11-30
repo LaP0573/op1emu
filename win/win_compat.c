@@ -4,6 +4,7 @@
 #undef open
 #undef rename
 #undef setvbuf
+#undef getpid
 
 /* Before main: every file opened in binary mode, stdout and stderr too (the outputs are byte for byte the Mac's). */
 __attribute__((constructor)) static void win_binary_mode (void)
@@ -99,4 +100,105 @@ int closedir (DIR *d)
   FindClose (d->h);
   free (d);
   return 0;
+}
+
+/* CLOCK_MONOTONIC over the performance counter */
+int clock_gettime (int clock, struct timespec *t)
+{
+  static LARGE_INTEGER freq;
+  LARGE_INTEGER c;
+  if (!freq.QuadPart) QueryPerformanceFrequency (&freq);
+  QueryPerformanceCounter (&c);
+  t->tv_sec = (time_t) (c.QuadPart / freq.QuadPart);
+  t->tv_nsec = (long) ((c.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
+  return 0;
+}
+
+/* ---- the unit's restart (src/hle_dev.c) */
+int win_self_path (char *buf, size_t size)
+{
+  DWORD got = GetModuleFileNameA (0, buf, (DWORD) size);
+  return got && got < size;
+}
+
+/* A log that this process holds open cannot be renamed here: it is copied, and the new run starts it again. */
+int win_keep_log (const char *from, const char *to)
+{
+  if (MoveFileExA (from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+  return CopyFileA (from, to, FALSE) ? 0 : -1;
+}
+
+/* One argument as the C runtime's parser reads it back: quoted when it holds a space, tab or quote or is empty; the
+   backslashes before a quote (or before the closing quote) are doubled, and a quote gets a backslash. */
+static char *quote_arg (char *p, const char *a)
+{
+  if (*a && !strpbrk (a, " \t\n\v\"")) { size_t n = strlen (a); memcpy (p, a, n); return p + n; }
+  *p++ = '"';
+  for (;; a++) {
+    size_t slashes = 0;
+    while (*a == '\\') { slashes++; a++; }
+    if (!*a) { for (size_t i = 0; i < slashes * 2; i++) *p++ = '\\'; break; }
+    if (*a == '"') { for (size_t i = 0; i < slashes * 2 + 1; i++) *p++ = '\\'; }
+    else for (size_t i = 0; i < slashes; i++) *p++ = '\\';
+    *p++ = *a;
+  }
+  *p++ = '"';
+  return p;
+}
+
+char *win_command_line (char *const *argv)
+{
+  size_t n = 1;
+  for (int i = 0; argv[i]; i++) n += strlen (argv[i]) * 2 + 3;
+  char *line = malloc (n), *p = line;
+  if (!line) return 0;
+  for (int i = 0; argv[i]; i++) {
+    if (i) *p++ = ' ';
+    p = quote_arg (p, argv[i]);
+  }
+  *p = 0;
+  return line;
+}
+
+/* From the new run's start this process only waits: it lets go of every file it holds, so that the new run can rename
+   and delete on the disk what the old one still had open (an open file cannot be renamed or deleted here). */
+static void quiet_invalid (const wchar_t *e, const wchar_t *fn, const wchar_t *file, unsigned line, uintptr_t r) { }
+static void let_go_of_files (void)
+{
+  _fcloseall ();                                    /* every stream but stdin, stdout and stderr */
+  _invalid_parameter_handler old = _set_thread_local_invalid_parameter_handler (quiet_invalid);
+  for (int fd = 3; fd < 8192; fd++) _close (fd);    /* what open gave: the disk's files, the eMMC image */
+  _set_thread_local_invalid_parameter_handler (old);
+}
+
+/* Runs exe with argv as a child (the standard handles inherited), waits, and returns its exit code; -1 when it could
+   not be started. The child is in a job object that kills it when this process goes. */
+int win_run_child (const char *exe, char *const *argv)
+{
+  char *line = win_command_line (argv);
+  if (!line) return -1;
+  HANDLE job = CreateJobObjectA (0, 0);
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = { 0 };
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject (job, JobObjectExtendedLimitInformation, &li, sizeof li);
+  }
+  STARTUPINFOA si = { sizeof si };
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle (STD_INPUT_HANDLE);
+  si.hStdOutput = GetStdHandle (STD_OUTPUT_HANDLE);
+  si.hStdError = GetStdHandle (STD_ERROR_HANDLE);
+  PROCESS_INFORMATION pi = { 0 };
+  if (!CreateProcessA (exe, line, 0, 0, TRUE, CREATE_SUSPENDED, 0, 0, &si, &pi)) { free (line); return -1; }
+  free (line);
+  let_go_of_files ();                               /* the child is made but does not run yet */
+  if (job) AssignProcessToJobObject (job, pi.hProcess);
+  ResumeThread (pi.hThread);
+  CloseHandle (pi.hThread);
+  SetProcessWorkingSetSize (GetCurrentProcess (), (SIZE_T) -1, (SIZE_T) -1);     /* this process only waits now */
+  WaitForSingleObject (pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess (pi.hProcess, &code);
+  CloseHandle (pi.hProcess);
+  return (int) code;
 }

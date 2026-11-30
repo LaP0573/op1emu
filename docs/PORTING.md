@@ -6,7 +6,7 @@ op1emu was written and tested on macOS on Apple silicon (M1 Max; macOS 15 and la
 
 - **The emulator itself** (`src/`, `core/`) is C for a POSIX system: Unix sockets, `fork`, `poll`, `clock_gettime`, `dirent`. It builds with clang. Three pieces are Mac-only: the JIT (`core/bfin-jit.c`), the live view's disk clone (`clonefile` in `src/live.c`) and the CoreMIDI port (`src/usbmidi.c`, loaded only on request).
 - **Linux, ARM64 or x86-64:** replace `clonefile`, compile the JIT out (or port it, on ARM64), change two Makefile flags. Everything else should build as is.
-- **Windows:** a native build of the batch emulator exists (`win/build.ps1`, "Windows, native" below): no live view, no USB MIDI link and no JIT yet. For those, use WSL2 (a Linux build) for now.
+- **Windows:** a native build of the batch emulator exists (`win/build.ps1`, "Windows, native" below): no live view and no JIT yet. For those, use WSL2 (a Linux build) for now. The USB MIDI link works over TCP (`--usb-midi-socket tcp:PORT`).
 
 ## The emulator (C)
 
@@ -18,8 +18,8 @@ op1emu was written and tested on macOS on Apple silicon (M1 Max; macOS 15 and la
 | `core/bfin-jit.c`, `core/bfin-jit-a64.h` | **The JIT emits ARM64 code** and uses macOS's JIT interface: `mmap` with `MAP_JIT`, `pthread_jit_write_protect_np` around every write of code, `sys_icache_invalidate` from `<libkern/OSCacheControl.h>`. It maps its 256 MiB region near the binary so ADRP reaches the emulator's globals. It is included unconditionally at the end of `core/bfin-fast.c`. | **There is no build switch to leave it out yet.** `--no-jit` only turns it off at run time; it still has to compile. To build without it: guard the `#include "bfin-jit.c"` in `core/bfin-fast.c` and give stubs for what the rest calls: `emu_jit` (an int), `jit_init`, `jit_on` (returns 0), `jit_flush`, `jit_count_block`, `bfin_jit_stats`, `bfin_jit_selftest`, `bfin_jit_dump`. On Linux ARM64 a port keeps the emitter and replaces the three calls: `mmap` with `PROT_READ \| PROT_WRITE \| PROT_EXEC` (or a double mapping where the kernel refuses RWX), no write protect toggle, and `__builtin___clear_cache` for the instruction cache. The ADRP reach still needs the region within 4 GiB of the globals. On x86-64 the JIT cannot run; the interpreter, the decoded-instruction cache and the block engine give results identical to the JIT's, about 1.5 to 1.7 times slower. |
 | `src/live.c` | `#include <sys/clonefile.h>` and `clonefile()`: every live session gets an instant APFS copy of the booted disk. | Linux: a reflink copy (`ioctl FICLONE` on Btrfs or XFS) or a plain recursive copy (slower restarts, same results). |
 | `src/live.c` | `fork()`: the booted emulator stays frozen and forks a session for every connection. | Works on Linux. No native Windows equivalent (WSL2 has it). |
-| `src/live.c`, `src/usbmidi.c` | Unix domain sockets (`AF_UNIX`). macOS limits a socket path to 103 bytes; the code checks it. | Linux allows 107. Native Windows has `AF_UNIX` since Windows 10, but not the rest of this code's POSIX calls. |
-| `src/usbmidi.c` | `--usb-midi-port NAME` makes a CoreMIDI virtual port, loaded with `dlopen` from `/System/Library/Frameworks/` only when the option is given. `--usb-midi-socket` is plain POSIX. | Linux: an ALSA sequencer virtual port (`snd_seq`) in place of CoreMIDI. Windows: a virtual MIDI driver (teVirtualMIDI, as loopMIDI uses). Until then, use `--usb-midi-socket`: the door's scripts and zprobe's tools talk to the socket. |
+| `src/live.c`, `src/usbmidi.c` | Unix domain sockets (`AF_UNIX`). macOS limits a socket path to 103 bytes; the code checks it. | Linux allows 107. `src/sock.h` also takes `tcp:PORT` in place of a path: it listens on 127.0.0.1 only, on every host (the only form on Windows, which takes no path). |
+| `src/usbmidi.c` | `--usb-midi-port NAME` makes a CoreMIDI virtual port, loaded with `dlopen` from `/System/Library/Frameworks/` only when the option is given. `--usb-midi-socket` is plain POSIX, or `tcp:PORT` anywhere. On other hosts `--usb-midi-port` stops with a line that says so. | Linux: an ALSA sequencer virtual port (`snd_seq`) in place of CoreMIDI. Windows: a virtual MIDI driver (teVirtualMIDI, as loopMIDI uses). Until then, use `--usb-midi-socket`: the door's scripts and zprobe's tools talk to the socket. |
 | `src/rom.c` | The boot ROM's libm stand-ins call the host's `logf`, `cosf`, `sinf`, `expf`, `log10f`, `asinf`, `atan2f`, `fmodf`, `tan`, `log10`. Results already differ in the last bit between macOS versions. | glibc, musl and MSVC will differ more. Runs on another OS are not bit-exact against a Mac's. Planned fix: one correctly rounded implementation compiled in (CORE-MATH, MIT), [GAPS.md](GAPS.md) H3. `--rom` with your own ROM capture avoids rom.c's libm entirely. |
 | `core/emu_bus.h`, `src/emu.c` | Memory is read as `*(uint32_t *)` at any alignment. | A little-endian host that allows unaligned loads (ARM64 and x86-64 do). |
 | `src/hle_fs.c` | The emulated disk is a host folder. macOS's APFS is case-insensitive by default; Linux file systems are case-sensitive; yaffs on the unit is case-sensitive. | Not checked: a firmware or pack open with another case than the file's name could find the file on a Mac and not on Linux, or the reverse. Report any difference. |
@@ -32,13 +32,14 @@ op1emu was written and tested on macOS on Apple silicon (M1 Max; macOS 15 and la
 powershell -ExecutionPolicy Bypass -File win/build.ps1
 ```
 
-What it is today: the batch emulator (`--input`, `--frames`, shots, `--timing`, the self-tests). Not in it yet, each refused with a line that says so: `--live`, `--usb-midi-socket`, `--usb-midi-port` and the unit's restart (`--restart`).
+What it is today: the batch emulator (`--input`, `--frames`, shots, `--timing`, the self-tests). The USB MIDI link is there, over TCP on 127.0.0.1: `--usb-midi-socket tcp:PORT` (a Unix socket's path is refused), and so is the unit's restart (`--restart`: the emulator starts itself again as a child, waits for it and ends with its exit code; the child dies if the waiting one is killed). Not in it yet, each refused with a line that says so: `--live`. `--usb-midi-port` (CoreMIDI) is macOS only.
 
 How it is built:
 
 - The sources are compiled as they are. `win/win_compat.h` is included before each of them (`-include`), `win/include/` stands in for `<unistd.h>` and `<dirent.h>`, and `win/win_compat.c` holds the POSIX calls the sources use, over Win32 and the C runtime.
 - No JIT: `core/bfin-fast.c` includes `core/bfin-jit.c` only on an ARM64 Mac, and `core/bfin-jit-none.c` elsewhere (the same names, never on). A Linux or x86-64 build can use the same file.
-- `src/live.c` and `src/usbmidi.c` are left out; `win/win_stubs.c` gives their names.
+- `src/live.c` is left out; `win/win_stubs.c` gives its names. `src/usbmidi.c` is in: it calls the sockets through `src/sock.h` (Winsock here), and its CoreMIDI part is compiled on macOS only.
+- The restart cannot replace the process as `execv` does: the emulator starts itself again as a child (in a job object, so it dies with its parent), waits for it and ends with its exit code. A log that is open cannot be renamed, so the old logs are copied to their `-before-K` names instead; and before the child runs, the waiting process closes every file it holds, so the new run can rename and delete on the disk what the old one had open.
 
 What Windows needed, for whoever ports more:
 
@@ -55,6 +56,8 @@ Checked on Windows 11, x86-64 (a Ryzen 9 9950X3D), clang 19.1.5, in the emulator
 - A boot of the OS 1.7.3 image with open-field's second loader and eight packs, on a copy of a unit's disk, reaches the tape screen ("8 pack(s) run, 0 left out").
 - Four runs side by side with `input/modes.txt`, each on its own `--disk` and `--out`, wrote the same `boot.log`, shots and last frame, byte for byte.
 - Speed with the block engine alone: about 300 M instructions a second while booting, 120 to 140 M a second over a run (44 s of the unit's time in 35 s).
+- The USB MIDI link on `tcp:PORT`: the unit answers a MIDI identity request, and a second client is refused. The door's whole change through a client of our own (a pack sent and checked, the unit's restart, the new start checked), about ten times: every restart came back on the same port 6 to 7 s later, with the logs before kept.
+- A client that connects in the first seconds, before the unit's USB is set up, has its bytes dropped, as on every host (`src/usbmidi.c`): a client does well to wait for an answer to an identity request before it sends anything else. A connection that follows another client's leaving at once can be refused once; try again.
 
 Not compared with a Mac's run yet.
 

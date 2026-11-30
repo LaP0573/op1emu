@@ -31,7 +31,7 @@ const say = (s) => console.log(((performance.now() - t0) / 1000).toFixed(2).padS
 // ---------------------------------------------------------------- the socket as a MIDI port (raw MIDI bytes both ways)
 function connectOnce(path) {
   return new Promise((ok, no) => {
-    const sock = net.createConnection({ path });
+    const sock = /^tcp:\d+$/.test(path) ? net.connect(Number(path.slice(4)), "127.0.0.1") : net.createConnection({ path });
     sock.once("connect", () => ok(sock));
     sock.once("error", no);
   });

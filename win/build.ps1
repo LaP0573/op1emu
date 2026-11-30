@@ -1,4 +1,4 @@
-# Builds op1emu.exe at the repository root (batch mode: no live view, no USB MIDI link, no JIT).
+# Builds op1emu.exe at the repository root (batch mode: no live view, no JIT).
 #   win/build.ps1            -O3, x86-64-v3, link-time optimisation
 #   win/build.ps1 -Native    -march=native instead of x86-64-v3
 #   win/build.ps1 -NoLto     no -flto (a quick build)
@@ -29,7 +29,7 @@ $flags = @('-O3', $arch)
 if (-not $NoLto) { $flags += @('-flto', '-fuse-ld=lld') }
 $flags += @('-g', '-w', '-I', 'win/include', '-I', 'core', '-I', 'src', '-include', 'win/win_compat.h')
 $src = @('src/emu.c', 'src/devices.c', 'src/hle.c', 'src/rom.c', 'src/hle_fs.c', 'src/hle_dev.c', 'src/hle_input.c',
-         'src/selftest.c', 'src/timing.c', 'src/timing_cpu.c', 'core/bfin-sim.c', 'win/win_compat.c', 'win/win_stubs.c')
+         'src/selftest.c', 'src/usbmidi.c', 'src/timing.c', 'src/timing_cpu.c', 'core/bfin-sim.c', 'win/win_compat.c', 'win/win_stubs.c', '-lws2_32')
 
 Push-Location -LiteralPath $root
 try {
