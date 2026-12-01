@@ -52,7 +52,7 @@ Optional extras: your tapes' audio (`emulator/tapes/`, then `tools/make_tapes.py
 
 ## Step 2a: macOS (Apple silicon)
 
-**You need:** Xcode's command line tools (`xcode-select --install`), Homebrew's Python 3.12 (`brew install python@3.12`: the scripts call `/opt/homebrew/bin/python3.12`), and Node.js only for the tests.
+**You need:** Xcode's command line tools (`xcode-select --install`), Python 3 (`live.sh` uses Homebrew's `/opt/homebrew/bin/python3.12` when it is there, else the `python3` on your `PATH`; what `live.sh` runs needs only Python's own library), and Node.js only for the tests.
 
 All commands run in `open-field/emulator/`.
 
@@ -62,7 +62,7 @@ All commands run in `open-field/emulator/`.
    ```
 2. Make the emulator's disk from your copy:
    ```bash
-   /opt/homebrew/bin/python3.12 -I tools/make_disk.py --dump ../unit/dump/<date>/storage-1
+   python3 -I tools/make_disk.py --dump ../unit/dump/<date>/storage-1
    ```
 3. Start the live view: double-click `live.command` in Finder, or run:
    ```bash

@@ -92,7 +92,7 @@ Not compared with a Mac's run yet. A disk whose `.emmc.img` holds a tape recordi
 
 | File | What is Mac-specific | What a port needs |
 | --- | --- | --- |
-| `live.sh` | Runs `/opt/homebrew/bin/python3.12` for `tools/make_disk.py` and `tools/sync_packs.py`; uses `lsof` to see whether port 8020 is taken. | `python3` from the `PATH`; `ss -ltn` or `fuser` on Linux. On Windows `win/live.ps1` stands in for it (it makes no disk and syncs no packs). |
+| `live.sh` | Runs `/opt/homebrew/bin/python3.12` for `tools/make_disk.py` and `tools/sync_packs.py` when it is there, else `python3` from the `PATH`; uses `lsof` to see whether port 8020 is taken. | `python3` from the `PATH`; `ss -ltn` or `fuser` on Linux. On Windows `win/live.ps1` stands in for it (it makes no disk and syncs no packs). |
 | `live.command` | A Finder double-click file. Uses `lsof -t` to stop a view already on 8020 and `open URL` to open the browser. It exists because macOS runs processes started from background tools in a lower priority band (the live view ran at half speed); started from Terminal it gets the fast cores. | Not needed elsewhere. `xdg-open` on Linux, `start` on Windows. |
 | `iter.sh`, `tools/ctx.sh` | `/opt/homebrew/bin/python3.12`. `ctx.sh` also calls open-field's `tools/bfin_sweep.py` from the layout below. | `python3` from the `PATH`. |
 | `run.sh` | Plain `cp -R`, `sleep`, `kill`. | Portable. |
