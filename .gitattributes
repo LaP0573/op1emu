@@ -1,0 +1,4 @@
+# Text files are checked out with LF line ends on every system: the shell scripts and the input scripts are read as
+# they are, and Git for Windows would otherwise hand them out with CRLF.
+* text=auto eol=lf
+*.png binary

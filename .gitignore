@@ -15,3 +15,6 @@ __pycache__/
 *.ldr
 *.bin
 *.wav
+*.exe
+*.pdb
+*.ilk

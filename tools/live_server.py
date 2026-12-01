@@ -1,29 +1,42 @@
 """live_server.py: the live view of the emulator, served at http://127.0.0.1:8020/ (Python's standard library only).
 
-    cd . && python3 -I tools/live_server.py [--port 8020] [--fork-ms 6000]
+    cd . && python3 -I tools/live_server.py [--port 8020] [--fork-ms 6000] [--ldr FILE] [--disk DIR]
 
 It starts ./op1emu in live mode (src/live.c) on a fresh copy of disk/ (an APFS clone in out/live/disk), shows the
 boot's frames while the image boots, and keeps the booted emulator (the "zygote") to fork a fresh session from on
-every restart. The page (web/index.html) gets the frames and the status over a WebSocket at ws (relative to the
+every restart. On a host with no fork (Windows) every session is an emulator of its own, on its own copy of the disk
+(out/live/s-N/), and one more is kept booted and waiting (SpareEmulator below): a restart shows that spare at once.
+--ldr and --disk name the firmware image and the disk folder when they are not where this checkout expects them.
+The page (web/index.html) gets the frames and the status over a WebSocket at ws (relative to the
 page), and sends keys and knob turns back:
   server -> page  binary: 0x01, the unit's ms (u32 LE), zlib(480 x 216 RGB565 LE, row-major)
                   text:   {"t":"status", ...} and {"t":"log","line":...}
   page -> server  text:   {"t":"key","key":N,"down":true|false}, {"t":"turn","knob":K,"steps":S}, {"t":"reset"}
 Every viewer sees the same session.
 """
-import argparse, asyncio, base64, collections, hashlib, json, mimetypes, os, shutil, signal, struct, subprocess, sys, time, zlib
+import argparse, asyncio, base64, collections, hashlib, json, mimetypes, os, shutil, signal, socket, struct, subprocess, sys, time, zlib
 
 EMU = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(EMU, 'web')
 LIVE = os.path.join(EMU, 'out', 'live')
 LDR = os.path.join(os.path.dirname(EMU), 'unit', 'install-folder', 'open-field-os.ldr')
 BIN = os.path.join(EMU, 'op1emu')   # set in main (--bin)
+DISK = os.path.join(EMU, 'disk')    # set in main (--disk)
 GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 PREFIXES = ('/op1',)
 
 
 def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+
+def short(path):
+    """A path as the messages give it: from the emulator's folder (out/live/stderr.txt) when it lies there."""
+    try:
+        rel = os.path.relpath(path, EMU)
+    except ValueError:          # another drive
+        return path
+    return path if rel.startswith('..') else rel.replace(os.sep, '/')
 
 
 class Emulator:
@@ -43,26 +56,15 @@ class Emulator:
         self.lock = asyncio.Lock()
         self.last_reset = 0.0
         self.last_sent = ''
+        self.addr = os.path.join(LIVE, 'ctl.sock')     # the emulator's socket: a path, or tcp:PORT (127.0.0.1)
+        self.stderr_path = os.path.join(LIVE, 'stderr.txt')
 
-    def start(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-        if os.path.exists(LIVE):
-            shutil.rmtree(LIVE, ignore_errors=True)
-        os.makedirs(LIVE)
-        # the emulator runs from its own copy, so a rebuild of ./op1emu never touches a running view
-        binary = os.path.join(LIVE, 'op1emu')
-        shutil.copy2(BIN, binary)
-        disk = os.path.join(LIVE, 'disk')
-        if subprocess.run(['cp', '-c', '-R', os.path.join(EMU, 'disk'), disk]).returncode:
-            shutil.copytree(os.path.join(EMU, 'disk'), disk)
-        sock = os.path.join(LIVE, 'ctl.sock')
-        cmd = [binary, '--syms', os.path.join(EMU, 'syms.txt'), '--disk', disk, '--out', LIVE,
-               '--live', sock, '--live-fork-ms', str(self.fork_ms), '--live-frames', getattr(self, 'frames', 'auto')]
+    def command(self, binary, disk, out, addr, spare=False):
+        """The emulator's command line (spare: it boots without waiting for this server, src/live.c)."""
+        cmd = [binary, '--syms', os.path.join(EMU, 'syms.txt'), '--disk', disk, '--out', out,
+               '--live', addr, '--live-fork-ms', str(self.fork_ms), '--live-frames', getattr(self, 'frames', 'auto')]
+        if spare:
+            cmd.append('--live-spare')
         if getattr(self, 'rom', None):
             cmd += ['--rom', self.rom]
         if getattr(self, 'timing', None):     # realistic timing (src/timing.c), only when asked
@@ -75,29 +77,74 @@ class Emulator:
         if getattr(self, 'usb_midi_port', None):
             cmd += ['--usb-midi-port', self.usb_midi_port]
         cmd.append(LDR)
+        return cmd
+
+    @staticmethod
+    def spawn(cmd, out):
+        """Run the emulator with its output in files of the folder out."""
+        if os.name == 'nt':      # no session to start there: no console window, and no share in the server's Ctrl-C
+            extra = dict(creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
+        else:
+            extra = dict(start_new_session=True)
+        return subprocess.Popen(cmd, cwd=EMU, stdout=open(os.path.join(out, 'stdout.txt'), 'w'),
+                                stderr=open(os.path.join(out, 'stderr.txt'), 'w'), **extra)
+
+    def session_dir(self):
+        return os.path.join(LIVE, 's-%s' % self.status.get('session', 0))
+
+    def start(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        if os.path.exists(LIVE):
+            shutil.rmtree(LIVE, ignore_errors=True)
+        os.makedirs(LIVE)
+        # the emulator runs from its own copy, so a rebuild of ./op1emu never touches a running view
+        binary = os.path.join(LIVE, os.path.basename(BIN))
+        shutil.copy2(BIN, binary)
+        disk = os.path.join(LIVE, 'disk')
+        if subprocess.run(['cp', '-c', '-R', DISK, disk]).returncode:
+            shutil.copytree(DISK, disk)
+        cmd = self.command(binary, disk, LIVE, self.addr)
         log('starting', ' '.join(cmd))
-        self.proc = subprocess.Popen(cmd, cwd=EMU, stdout=open(os.path.join(LIVE, 'stdout.txt'), 'w'),
-                                     stderr=open(os.path.join(LIVE, 'stderr.txt'), 'w'), start_new_session=True)
+        self.proc = self.spawn(cmd, LIVE)
         self.booted = False
         self.state = 'booting'
         self.status = {}
         self.generation += 1
         asyncio.get_event_loop().create_task(self.connect(self.generation))
 
+    @staticmethod
+    async def open_addr(addr):
+        """One try at an emulator's socket: (reader, writer), or None when nothing listens there yet."""
+        try:
+            if addr.startswith('tcp:'):
+                # on Windows a connection nobody takes fails only after 2 s: a quarter of a second, then again
+                return await asyncio.wait_for(asyncio.open_connection('127.0.0.1', int(addr[4:]), limit=1 << 22), 0.25)
+            if os.path.exists(addr):
+                return await asyncio.open_unix_connection(addr, limit=1 << 22)
+        except (OSError, asyncio.TimeoutError):
+            pass
+        return None
+
     async def connect(self, gen):
-        sock = os.path.join(LIVE, 'ctl.sock')
-        for _ in range(400):
+        addr, ends = self.addr, time.monotonic() + 20     # (the address as it is now: a later session has another)
+        while True:
             if gen != self.generation:
                 return
-            if os.path.exists(sock):
-                try:
-                    r, w = await asyncio.open_unix_connection(sock, limit=1 << 22)
-                    break
-                except OSError:
-                    pass
+            rw = await self.open_addr(addr)
+            if rw:
+                break
+            if time.monotonic() > ends:
+                self.set_state('error', msg='the emulator did not open its socket (%s)' % short(self.stderr_path))
+                return
             await asyncio.sleep(0.05)
-        else:
-            self.set_state('error', msg='the emulator did not open its socket (out/live/stderr.txt)')
+        r, w = rw
+        if gen != self.generation:        # a restart came while this one connected: its connection is not shown
+            w.close()
             return
         if self.writer:
             self.writer.close()
@@ -218,7 +265,7 @@ class Emulator:
 
     def cleanup_sessions(self):
         """Keep the newest three sessions' folders, and never the one being shown."""
-        live = 's-%s' % self.status.get('session', 0)
+        live = os.path.basename(self.session_dir())
         try:
             ss = sorted((d for d in os.listdir(LIVE) if d.startswith('s-') and d != live),
                         key=lambda d: os.path.getmtime(os.path.join(LIVE, d)))
@@ -226,6 +273,162 @@ class Emulator:
                 shutil.rmtree(os.path.join(LIVE, d), ignore_errors=True)
         except OSError:
             pass
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except (OSError, AttributeError):
+                self.proc.terminate()
+
+
+class Started:
+    """One emulator that SpareEmulator started: its process, its socket and its folder."""
+
+    def __init__(self, proc, addr, folder):
+        self.proc, self.addr, self.folder = proc, addr, folder
+
+    def alive(self):
+        return self.proc.poll() is None
+
+
+class SpareEmulator(Emulator):
+    """For a host with no fork (Windows), where the booted emulator cannot fork sessions. Every session is an emulator
+    of its own, on its own copy of the disk (out/live/s-N/, N counting the starts), and one more is kept booted and
+    waiting (--live-spare, src/live.c): a restart shows that spare at once, and the next spare boots behind it."""
+
+    def __init__(self, fork_ms, hub):
+        super().__init__(fork_ms, hub)
+        self.shown = None             # the emulator whose session is shown
+        self.spare = None             # the one booting or booted behind it, None while it is being made
+        self.spare_task = None
+        self.started = []             # every emulator still running
+        self.making = set()           # the folders being filled
+        self.count = 0
+        self.binary = None
+        self.closed = False
+
+    def next_folder(self):
+        while True:
+            self.count += 1
+            d = os.path.join(LIVE, 's-%d' % self.count)
+            if not os.path.exists(d):
+                return d
+
+    def make(self, folder, spare):
+        """An emulator in its folder, on its own copy of the disk. The copy is real bytes and takes its time: the
+        spare's is made off the event loop."""
+        os.makedirs(folder)
+        disk = os.path.join(folder, 'disk')
+        shutil.copytree(DISK, disk)
+        with socket.socket() as s:        # a port nobody has: the emulator listens there a moment later
+            s.bind(('127.0.0.1', 0))
+            addr = 'tcp:%d' % s.getsockname()[1]
+        cmd = self.command(self.binary, disk, folder, addr, spare=spare)
+        if self.closed:                   # the server ended while the disk was copied
+            raise RuntimeError('the server is ending')
+        log('starting', ' '.join(cmd))
+        return Started(self.spawn(cmd, folder), addr, folder)
+
+    def show(self, e):
+        self.shown, self.proc, self.addr = e, e.proc, e.addr
+        self.stderr_path = os.path.join(e.folder, 'stderr.txt')
+
+    def start(self):
+        for e in self.started:            # a file of a running emulator cannot be deleted: they end first
+            if e.alive():
+                e.proc.terminate()
+        for e in self.started:
+            e.proc.wait()
+        self.started, self.spare = [], None
+        shutil.rmtree(LIVE, ignore_errors=True)
+        os.makedirs(LIVE, exist_ok=True)
+        # the emulator runs from its own copy, so a rebuild of op1emu.exe never touches a running view
+        self.binary = os.path.join(LIVE, os.path.basename(BIN))
+        shutil.copy2(BIN, self.binary)
+        e = self.make(self.next_folder(), False)
+        self.started.append(e)
+        self.show(e)
+        self.booted = False
+        self.state = 'booting'
+        self.status = {}
+        self.generation += 1
+        asyncio.get_event_loop().create_task(self.connect(self.generation))
+        self.spare_task = asyncio.get_event_loop().create_task(self.make_spare())
+
+    async def make_spare(self):
+        folder = self.next_folder()
+        self.making.add(folder)
+        try:
+            e = await asyncio.get_event_loop().run_in_executor(None, self.make, folder, True)
+        except Exception as err:
+            log('the spare could not be started (%s): the next restart boots from the start' % err)
+            return
+        finally:
+            self.making.discard(folder)
+        if self.closed:                   # the server ended meanwhile
+            e.proc.terminate()
+            return
+        self.started = [x for x in self.started if x.alive()] + [e]
+        self.spare = e
+
+    async def reset(self):
+        now = time.monotonic()
+        if self.lock.locked() or now - self.last_reset < 1.0:
+            log('reset: one is under way; this one is left out')
+            return
+        async with self.lock:
+            self.last_reset = now
+            if self.spare_task and not self.spare_task.done():
+                self.state = 'restarting'
+                self.hub.status(self.status_msg('restarting: the next unit is being started'))
+                await self.spare_task
+            spare, old = self.spare, self.shown
+            if not spare or not spare.alive():
+                log('reset: no spare: booting again from the start')
+                self.start()
+                return
+            log('reset: the spare becomes the session (the old one, %s, is stopped)' % old.proc.pid)
+            self.state = 'restarting'
+            self.hub.status(self.status_msg('restarting from the booted spare'))
+            if self.writer:
+                try:
+                    self.writer.write(b'quit\n')
+                    self.writer.close()
+                except Exception:
+                    pass
+                self.writer = None
+            self.spare = None
+            self.show(spare)
+            if old.alive():
+                old.proc.terminate()
+            self.status = {}
+            self.generation += 1
+            await self.connect(self.generation)       # a spare still booting takes it when its boot is done
+            self.spare_task = asyncio.get_event_loop().create_task(self.make_spare())
+
+    def session_dir(self):
+        return self.shown.folder
+
+    def cleanup_sessions(self):
+        """The ended sessions: each loses its copy of the disk (real bytes here, no clone), the newest two keep their
+        logs and sound, the others go whole. Never the folder being shown, the spare's, or one being filled."""
+        keep = {e.folder for e in (self.shown, self.spare) if e} | self.making
+        try:
+            ended = sorted((int(d[2:]), os.path.join(LIVE, d)) for d in os.listdir(LIVE)
+                           if d.startswith('s-') and d[2:].isdigit() and os.path.join(LIVE, d) not in keep)
+        except OSError:
+            return
+        for i, (_, d) in enumerate(ended):
+            # off the event loop, and again at the next session's end: a process that has just ended may still hold a file
+            path = d if i < len(ended) - 2 else os.path.join(d, 'disk')
+            asyncio.get_event_loop().run_in_executor(None, shutil.rmtree, path, True)
+
+    def close(self):
+        self.closed = True
+        for e in self.started:
+            if e.alive():
+                e.proc.terminate()
 
 
 class Client:
@@ -353,7 +556,7 @@ class Server:
                     secs = max(1.0, min(600.0, float(kv[8:])))
                 except ValueError:
                     pass
-        path = os.path.join(LIVE, 's-%s' % self.emu.status.get('session', 0), 'audio.wav')
+        path = os.path.join(self.emu.session_dir(), 'audio.wav')
         try:
             with open(path, 'rb') as f:
                 f.seek(0, 2)
@@ -475,7 +678,7 @@ async def status_ticker(emu, hub):
         if emu.status:
             hub.status(emu.status_msg())
         if emu.proc and emu.proc.poll() is not None and emu.state not in ('stopped', 'error'):
-            emu.set_state('stopped', msg='the emulator exited (code %s; out/live/stderr.txt)' % emu.proc.returncode)
+            emu.set_state('stopped', msg='the emulator exited (code %s; %s)' % (emu.proc.returncode, short(emu.stderr_path)))
 
 
 async def main():
@@ -500,20 +703,32 @@ async def main():
     ap.add_argument('--timing', default=None, choices=('unit', 'dev', 'cpu'),
                     help="realistic timing (the eMMC's waits and the Blackfin+ cycle model, research/emulator.md \"Timing\"): "
                          "threads interleave and costs read as on the unit; about half the speed. Off unless given")
+    ap.add_argument('--ldr', default=None, help='the firmware image to boot (the open-field os.ldr)')
+    ap.add_argument('--disk', default=None, help='the disk folder to copy for every session (disk/ by default)')
     a = ap.parse_args()
-    global LIVE
+    win = os.name == 'nt'
+    if win and (a.usb_midi or a.usb_midi_port):
+        sys.exit('--usb-midi and --usb-midi-port are not in the live view on Windows yet '
+                 '(the batch emulator has --usb-midi-socket tcp:PORT)')
+    global LIVE, LDR, DISK, BIN
     if a.dir:
         LIVE = os.path.abspath(a.dir)
-    global BIN
-    BIN = os.path.abspath(a.bin) if a.bin else (os.path.join(EMU, 'stable', 'op1emu')
-                                                 if os.path.exists(os.path.join(EMU, 'stable', 'op1emu'))
-                                                 else os.path.join(EMU, 'op1emu'))
+    if a.ldr:
+        LDR = os.path.abspath(a.ldr)
+    if a.disk:
+        DISK = os.path.abspath(a.disk)
+    exe = 'op1emu.exe' if win else 'op1emu'
+    BIN = os.path.abspath(a.bin) if a.bin else (os.path.join(EMU, 'stable', exe)
+                                                 if os.path.exists(os.path.join(EMU, 'stable', exe))
+                                                 else os.path.join(EMU, exe))
     if not os.path.exists(BIN):
-        sys.exit('no emulator at %s: build it first (cd %s && make)' % (BIN, EMU))
-    if not os.path.isdir(os.path.join(EMU, 'disk')):
+        sys.exit('no emulator at %s: build it first (%s)' % (BIN, 'win/build.ps1' if win else 'cd %s && make' % EMU))
+    if not os.path.exists(LDR):
+        sys.exit('no firmware image at %s: give yours with --ldr' % LDR)
+    if not os.path.isdir(DISK):
         sys.exit('make the disk first: cd %s && python3 -I tools/make_disk.py' % EMU)
     hub = Hub()
-    emu = Emulator(a.fork_ms, hub)
+    emu = (SpareEmulator if win else Emulator)(a.fork_ms, hub)
     emu.frames = a.frames
     emu.rom = os.path.abspath(a.rom) if a.rom else None
     emu.usb_midi = a.usb_midi
@@ -523,16 +738,18 @@ async def main():
     emu.start()
     server = await asyncio.start_server(srv.handle, a.bind, a.port, limit=1 << 16)
     log('the live view: http://%s:%d/' % ('localhost' if a.bind in ('127.0.0.1', '0.0.0.0') else a.bind, a.port))
-    asyncio.get_event_loop().create_task(status_ticker(emu, hub))
+    loop = asyncio.get_running_loop()
+    loop.create_task(status_ticker(emu, hub))
     stop = asyncio.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_event_loop().add_signal_handler(s, stop.set)
-    await stop.wait()
-    if emu.proc and emu.proc.poll() is None:
         try:
-            os.killpg(emu.proc.pid, signal.SIGTERM)
-        except OSError:
-            emu.proc.terminate()
+            loop.add_signal_handler(s, stop.set)
+        except NotImplementedError:      # Windows
+            signal.signal(s, lambda *_: loop.call_soon_threadsafe(stop.set))
+    try:
+        await stop.wait()
+    finally:
+        emu.close()
     server.close()
 
 

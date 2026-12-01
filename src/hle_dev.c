@@ -7,8 +7,13 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <errno.h>
+#ifdef _WIN32
+#include <process.h>
+#endif
+#ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
+#endif
 #include "emu.h"
 
 static void ret (u32 v) { DREG (0) = v; PCREG = RETSREG; }
@@ -134,6 +139,9 @@ static int emmc_fd (void)
   char p[700];
   snprintf (p, sizeof p, "%s/.emmc.img", emu_disk_dir);
   fd = open (p, O_RDWR | O_CREAT, 0644);
+#ifdef _WIN32
+  { void win_sparse (int fd); if (fd >= 0) win_sparse (fd); }   /* win/win_compat.c: NTFS leaves the holes out only when told */
+#endif
   snprintf (open_dir, sizeof open_dir, "%s", emu_disk_dir);
   return fd;
 }
@@ -215,13 +223,28 @@ static int h_fm_tune_wait (u32 pc, void *a)
  * the live view, the run stops there (before: the unit sat with its main thread ended). The bootloader itself is not
  * modelled: it is taken to boot the OS as at power on. */
 int emu_restart_max = -1, emu_restarted;
+#ifdef _WIN32
+int win_run_child (const char *exe, char *const *argv);     /* win/win_compat.c: the exit code, or -1 */
+int win_keep_log (const char *from, const char *to);
+int win_self_path (char *buf, size_t size);                 /* GetModuleFileNameA: 0 when it does not fit */
+#endif
 static void restart_now (void *arg)
 {
+#if !defined (__APPLE__) && !defined (_WIN32)
+  emu_stop ("restart: not on this host yet");
+#else
+#ifdef __APPLE__
   char *const *argv = *_NSGetArgv ();
   int argc = *_NSGetArgc ();
   char exe[1024];
   uint32_t sz = sizeof exe;
   if (_NSGetExecutablePath (exe, &sz)) { emu_stop ("restart: the emulator's own path is not known"); return; }
+#else
+  char *const *argv = __argv;
+  int argc = __argc;
+  char exe[1024];
+  if (!win_self_path (exe, sizeof exe)) { emu_stop ("restart: the emulator's own path is not known"); return; }
+#endif
   char **nv = calloc (argc + 3, sizeof *nv), k[16];
   int n = 0;
   for (int i = 0; i < argc; i++) {
@@ -247,13 +270,26 @@ static void restart_now (void *arg)
   for (int i = 0; i < 2; i++) {
     snprintf (a, sizeof a, "%s/%s", emu_out_dir, names[i]);
     snprintf (b, sizeof b, "%s/%.*s-before-%d.log", emu_out_dir, (int) (strlen (names[i]) - 4), names[i], emu_restarted + 1);
+#ifdef _WIN32
+    win_keep_log (a, b);          /* a log that is open here cannot be renamed: it is copied instead */
+#else
     rename (a, b);
+#endif
   }
   fprintf (stderr, "restart: the unit restarts: start %d (the logs before kept as boot-before-%d.log)\n", emu_restarted + 1, emu_restarted + 1);
   void usbmidi_before_exec (void);
   usbmidi_before_exec ();
+#ifdef _WIN32
+  /* the new emulator runs as a child that this process waits for, so that whoever started it keeps seeing one process
+     that ends when the unit does; the child dies with this process (a job object) */
+  int code = win_run_child (exe, nv);
+  if (code < 0) { emu_stop ("restart: could not run the emulator again"); return; }
+  _exit (code);
+#else
   execv (exe, nv);
   emu_stop ("restart: could not run the emulator again (%s)", strerror (errno));
+#endif
+#endif
 }
 #define QUIT_SEND_RETURN 0x8c0b2c16   /* the quit path's call of the send (0x8c0b2c0e): other 0x51s go on at the start */
 static int h_ctl_send (u32 pc, void *a)
