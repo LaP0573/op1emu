@@ -15,17 +15,18 @@ https://github.com/user-attachments/assets/80c95a90-4d30-42ba-b2d9-668b8a619b4e
 
 ## Which platforms
 
-| | macOS (Apple silicon) | Windows 10/11 (x64) |
-| --- | --- | --- |
-| Batch runs, self-tests, `--timing unit` | yes | yes |
-| Live view in the browser | yes | yes |
-| JIT (about 1.5x faster) | yes | no (the block engine alone) |
-| USB MIDI link to the emulated unit | Unix socket, `tcp:PORT`, or a CoreMIDI port | `tcp:PORT` only |
-| `--msi`, `--wbuf`, `--sec-nest`, parity modes | yes | built, not yet tried |
+| | macOS (Apple silicon) | Windows 10/11 (x64) | Linux (ARM64, x86-64) |
+| --- | --- | --- | --- |
+| Batch runs, self-tests, `--timing unit` | yes | yes | yes |
+| Live view in the browser | yes | yes | yes (ARM64 tried) |
+| JIT (about 1.5x faster) | yes | no (the block engine alone) | no (the block engine alone) |
+| USB MIDI link to the emulated unit | Unix socket, `tcp:PORT`, or a CoreMIDI port | `tcp:PORT` only | Unix socket or `tcp:PORT` |
+| The unit's restart (`--restart`) | yes | yes | yes (ARM64 tried) |
+| `--msi`, `--wbuf`, `--sec-nest`, parity modes | yes | built, not yet tried | built, not yet tried |
 
-Linux is not supported yet (someone is working on a port). An Intel Mac should build without the JIT, untested.
+Linux support comes from hooligan333's port ([docs/PORTING.md](docs/PORTING.md), "Linux"). An Intel Mac should build without the JIT, untested.
 
-## Step 1 (both platforms): the folder layout and your own files
+## Step 1 (every platform): the folder layout and your own files
 
 The scripts expect op1emu inside a checkout of [open-field](https://github.com/LaP0573/open-field), named `emulator/`, with your unit's files in `unit/` beside it:
 
@@ -99,7 +100,36 @@ All commands run in PowerShell, in `open-field\emulator\`.
 
 Without the JIT the first seconds after each start run slower than real time, so a live session starts at 8 s of the unit's time instead of 6. Everything specific to Windows: [docs/PORTING.md](docs/PORTING.md), "Windows, native".
 
-## Using the live view (both platforms)
+## Step 2c: Linux (ARM64 and x86-64)
+
+**You need:** clang or gcc, `make`, Python 3, and GNU `cp` (any distribution's). Node.js 22 or later only for the tests (`live_test.mjs` needs its built-in WebSocket). On Debian or Ubuntu:
+
+```bash
+sudo apt install clang make python3
+```
+
+All commands run in `open-field/emulator/`.
+
+1. Build the emulator (clang; `make CC=gcc` for gcc):
+   ```bash
+   make
+   ```
+   The Makefile sees Linux by itself: `-march=native`, `-lm`, no JIT, and for gcc the block engine's ordinary calls (`-DTH_NO_MUSTTAIL`; gcc turns them back into jumps at `-O2` and above). Every build has `-fwrapv`, which the instruction decoder needs.
+2. Make the emulator's disk from your copy:
+   ```bash
+   python3 -I tools/make_disk.py --dump ../unit/dump/<date>/storage-1
+   ```
+3. Start the live view:
+   ```bash
+   python3 -I tools/live_server.py
+   ```
+4. Open http://localhost:8020/. Stop the live view with Ctrl-C.
+
+Each session copies the disk with `cp --reflink=auto --sparse=always`: instant on Btrfs or XFS, and on any file system the eMMC image's holes stay holes.
+
+What was tried, in the emulator only (2026-11-30): Ubuntu 24.04 in a container on an Apple silicon Mac, with gcc 13.3 and clang 18.1 on ARM64 (native) and on x86-64 (emulated). Your distribution, a real x86-64 machine, and your own firmware's runs may differ: [docs/PORTING.md](docs/PORTING.md), "Linux", has what ran and what did not.
+
+## Using the live view (every platform)
 
 The page at http://localhost:8020/ draws the whole OP-1 Field (an original drawing, not TE's) with the unit's screen live in it.
 
@@ -119,7 +149,7 @@ node tools/page_test.mjs http://localhost:8020/ results/live-view
 
 ## Batch runs
 
-A batch run boots your image with no browser, plays an input script, and writes the unit's log, screenshots and sound to `out/`. On macOS:
+A batch run boots your image with no browser, plays an input script, and writes the unit's log, screenshots and sound to `out/`. On macOS and Linux:
 
 ```bash
 ./run.sh 300 --max 40000000000 --frames 100 --input input/meter-page.txt
@@ -142,7 +172,7 @@ On Windows, run the binary directly with your own `--disk` and `--out` folders (
 | `out/frame.raw`, `out/frames/` | the screen at the end; every 100 ms of the unit's time when it changed |
 | `out/shots/` | the input script's `shot` lines |
 
-Self-tests, which need no firmware: `./op1emu --self-test mult`, `slots`, `cplb`, `fast` (and `jit` on a Mac).
+Self-tests, which need no firmware: `./op1emu --self-test mult`, `slots`, `cplb`, `fast`, `rnd` (and `jit` on a Mac).
 
 ### Reference: input scripts, options, self-tests
 
@@ -215,6 +245,7 @@ Without it the emulator answers the disk at once and counts GDB's cycles (about 
 - **The core counts Blackfin+ cycles.** The dynamic branch predictor, the pointer registers' load and move latencies, push and pop a cycle a register, the L1 caches (16 KiB 4-way instructions, 16 KiB 2-way data, 32-byte lines, write-back) in front of L2, the boot ROM and DDR, system register reads. CYCLES, the core timer and every time the firmware measures follow. rom.c's functions cost what the ROM's own code costs under the model (`src/timing_rom.h`, measured with `--rom`).
 - `--timing dev` or `--timing cpu` turns on one half; `--tp NAME=VALUE` sets a parameter (emu.log lists them all with their meaning); `--timing-log` logs every device wait.
 - **`--tp fit=2` is the second fit of the cycle model** (2026-11-30), made from a unit's own performance monitor: a store that misses is merged with its line's fill, victims go out behind it, the caches replace round-robin, a CSYNC or SSYNC costs 45 cycles, the frame clear takes its 0.65 ms. Use it for a pack's frame cost: on a unit's own tape and packs deck's frame reads 0.95 of the unit (1.50 with the first fit). `--timing unit` alone stays the first fit, unchanged. `--tp win=S` and `--tp prof=S` print the model's counters. `research/emulator.md`, "The second fit and the controller's bytes".
+- **`--tp bp_follow=1`** (off unless asked for): the model's branch predictor works only while SYSCFG's bit 8 (BPEN) is set, as on the core; nothing is looked up or learned while it is clear. Off, the predictor is always on, as before.
 
 It changes how threads interleave, so outputs differ from a run without it: that is the point (speedlock 1's race shows only with it). It runs two to three times slower than without it (meant for batch runs; the live view drops frames).
 

@@ -40,6 +40,7 @@ typedef int32_t s32;
 
 static struct { const char *name; double v; const char *what; } cp[] = {
   { "bp", 1, "the dynamic branch predictor (0: only the static rule)" },
+  { "bp_follow", 0, "1: the predictor is on only while SYSCFG's bit 8 (BPEN) is set; nothing is looked up or learned while it is clear (the watchdog-24 job's staging; off unless asked for)" },
   { "bp_sets", 128, "the predictor's lines (8-byte fetch lines, 2 branches each)" },
   { "br_taken", 4, "a taken branch the predictor did not foresee: extra cycles (GDB: 5 in all)" },
   { "br_miss", 8, "a conditional branch guessed wrong: extra cycles (GDB: 9 in all)" },
@@ -95,7 +96,7 @@ int tm_cpu_param_set (const char *name, double v)
 }
 
 /* the parameters as integers, read once */
-static u32 k_bp, k_bp_sets, k_br_taken, k_br_miss, k_br_target, k_mul32, k_pld, k_pmv, k_ic_sets, k_dc_sets;
+static u32 k_bp, k_bp_follow, k_bp_sets, k_br_taken, k_br_miss, k_br_target, k_mul32, k_pld, k_pmv, k_ic_sets, k_dc_sets;
 static u32 k_ddr_first, k_ddr_line, k_ddr_wr, k_ddr_wb, k_ddr_unc, k_l2_first, k_l2_line, k_l2_wr, k_wb_depth;
 static u32 k_mmr_rd, k_mmr_wr, k_cmmr_rd, k_irq;
 
@@ -553,7 +554,8 @@ static u64 branch (const struct tm_dsc *d, u32 pc, int len)
   }
   st_br++;
   u64 pen = 0;
-  struct bpe *e = k_bp ? bp_find (pc) : 0;
+  u32 bp_on = (k_bp_follow && !(SYSCFGREG & 0x100)) ? 0 : k_bp;   /* --tp bp_follow=1: BPEN decides */
+  struct bpe *e = bp_on ? bp_find (pc) : 0;
   if (d->br == BR_COND) {
     if (e) {
       int pred = e->ctr >= 2;
@@ -565,12 +567,12 @@ static u64 branch (const struct tm_dsc *d, u32 pc, int len)
       pen = pred == taken ? (taken ? k_br_taken : 0) : k_br_miss;
       if (pred != taken) st_brmiss++;
       st_brstatic++;
-      if (k_bp && taken) { e = bp_learn (pc); e->ctr = 2; e->target = target; e->kind = d->br; }
+      if (bp_on && taken) { e = bp_learn (pc); e->ctr = 2; e->target = target; e->kind = d->br; }
     }
   } else {
     if (e && e->target == target) pen = 0;
     else if (e) { pen = k_br_target; st_brmiss++; e->target = target; }
-    else { pen = k_br_taken; st_brstatic++; if (k_bp) { e = bp_learn (pc); e->target = target; e->kind = d->br; e->ctr = 3; } }
+    else { pen = k_br_taken; st_brstatic++; if (bp_on) { e = bp_learn (pc); e->target = target; e->kind = d->br; e->ctr = 3; } }
     if (e) e->lru = ++lru_clock;
   }
   return pen;
@@ -777,7 +779,7 @@ enum { DLY_RET, DLY_JUMPP, DLY_BR_BT, DLY_BR_BN, DLY_BR_NT, DLY_BR_NN, DLY_UJUMP
 
 void tm_cpu_init (void)
 {
-  k_bp = (u32) P ("bp"); k_bp_sets = (u32) P ("bp_sets"); k_br_taken = (u32) P ("br_taken"); k_br_miss = (u32) P ("br_miss");
+  k_bp = (u32) P ("bp"); k_bp_follow = P ("bp_follow") != 0; k_bp_sets = (u32) P ("bp_sets"); k_br_taken = (u32) P ("br_taken"); k_br_miss = (u32) P ("br_miss");
   k_br_target = (u32) P ("br_target_miss"); k_mul32 = (u32) P ("mul32"); k_pld = (u32) P ("p_load_lat");
   k_pmv = (u32) P ("p_move_lat"); k_ic_sets = (u32) P ("ic_sets"); k_dc_sets = (u32) P ("dc_sets");
   k_ddr_first = (u32) P ("ddr_first"); k_ddr_line = (u32) P ("ddr_line"); k_ddr_wr = (u32) P ("ddr_wr");

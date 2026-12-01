@@ -106,7 +106,11 @@ class Emulator:
         binary = os.path.join(LIVE, os.path.basename(BIN))
         shutil.copy2(BIN, binary)
         disk = os.path.join(LIVE, 'disk')
-        if subprocess.run(['cp', '-c', '-R', DISK, disk]).returncode:
+        # macOS: an APFS clone (cp -c). Elsewhere GNU cp: a reflink where the file system has them, and a sparse
+        # file's holes kept (a .emmc.img that holds tapes), which shutil.copytree would write out at full length
+        quick = ['cp', '-c', '-R'] if sys.platform == 'darwin' else ['cp', '-a', '--reflink=auto', '--sparse=always']
+        if subprocess.run(quick + [DISK, disk]).returncode:
+            shutil.rmtree(disk, ignore_errors=True)
             shutil.copytree(DISK, disk)
         cmd = self.command(binary, disk, LIVE, self.addr)
         log('starting', ' '.join(cmd))

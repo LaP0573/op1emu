@@ -228,9 +228,13 @@ int win_run_child (const char *exe, char *const *argv);     /* win/win_compat.c:
 int win_keep_log (const char *from, const char *to);
 int win_self_path (char *buf, size_t size);                 /* GetModuleFileNameA: 0 when it does not fit */
 #endif
+#if defined (__linux__)
+int emu_argc;                       /* main's own (src/emu.c): the restart runs the emulator again with them */
+char **emu_argv;
+#endif
 static void restart_now (void *arg)
 {
-#if !defined (__APPLE__) && !defined (_WIN32)
+#if !defined (__APPLE__) && !defined (_WIN32) && !defined (__linux__)
   emu_stop ("restart: not on this host yet");
 #else
 #ifdef __APPLE__
@@ -239,23 +243,29 @@ static void restart_now (void *arg)
   char exe[1024];
   uint32_t sz = sizeof exe;
   if (_NSGetExecutablePath (exe, &sz)) { emu_stop ("restart: the emulator's own path is not known"); return; }
+#elif defined (__linux__)
+  /* Linux: the arguments main kept, and the running binary through /proc (docs/PORTING.md) */
+  char *const *argv = emu_argv;
+  int argc = emu_argc;
+  char exe[] = "/proc/self/exe";
+  if (!argv) { emu_stop ("restart: the emulator's own arguments are not known"); return; }
 #else
   char *const *argv = __argv;
   int argc = __argc;
   char exe[1024];
   if (!win_self_path (exe, sizeof exe)) { emu_stop ("restart: the emulator's own path is not known"); return; }
 #endif
-  char **nv = calloc (argc + 3, sizeof *nv), k[16];
+  char **nv = calloc (argc + 4, sizeof *nv), k[16];
   int n = 0;
-  for (int i = 0; i < argc; i++) {
+  /* --restarted K goes in front of every other option (the watchdog-24 job's fix). It was put before the last
+     argument, taken for the image's path; a runner that hands the options over in another order (the disk last) then
+     had the start after the restart read the disk's folder as the image ("read: Is a directory"). */
+  snprintf (k, sizeof k, "%d", emu_restarted + 1);
+  nv[n++] = argv[0]; nv[n++] = "--restarted"; nv[n++] = k;
+  for (int i = 1; i < argc; i++) {
     if (!strcmp (argv[i], "--restarted") && i + 1 < argc) { i++; continue; }
     nv[n++] = argv[i];
   }
-  snprintf (k, sizeof k, "%d", emu_restarted + 1);
-  /* the image's path stays last */
-  char *ldr = n > 1 ? nv[n - 1] : 0;
-  if (ldr && ldr[0] != '-') { nv[n - 1] = "--restarted"; nv[n++] = k; nv[n++] = ldr; }
-  else { nv[n++] = "--restarted"; nv[n++] = k; }
   nv[n] = 0;
   LOG ("restart: %.3f s: the unit starts again (start %d): %s with the same disk %s\n", (double) emu_time / CCLK_HZ,
        emu_restarted + 1, exe, emu_disk_dir);

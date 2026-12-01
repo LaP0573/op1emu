@@ -704,6 +704,126 @@ static int selftest_slots (int rounds)
   return bad + bad2 != 0;
 }
 
+/* --self-test rnd: the five rounding forms of dsp32alu (Rn.L/H = Ra +/- Rb (RND12), (RND20); Rn.L/H = Ra (RND)) at
+   the edges of their overflow tests (Rb 0x80000000, Ra near 0x7fffffff and the like), alone and as the first of a
+   multi-issue instruction, through each engine: plain (--no-fast --no-dcache), cached (--no-fast), the block engine
+   (--no-jit) and the JIT. Each answer (R0, the other registers, AZ AN V VS) is checked against a model written here
+   in unsigned arithmetic, so it holds whatever the compiler does with a signed overflow: GDB's RND12 code tests a
+   sum's sign after an add that can overflow, which gcc without -fwrapv folds away (docs/PORTING.md). The model
+   follows GDB's code (core/bfin-sim.c), not the hardware: a check of the build, not of the instruction set. */
+static u32 rn_asr (u32 v, int n) { return v & 0x80000000u ? ~(~v >> n) : v >> n; }
+static void rn_model (int form, u32 a, u32 b, u32 *res16, int *ov)
+{
+  u32 res;
+  if (form < 2) {                                        /* RND12, add (0) or subtract (1) */
+    if (form == 1) b = b == 0x80000000u ? 0x7fffffffu : 0u - b;
+    int s1 = a >> 31, s2 = b >> 31;
+    res = a + b;
+    int r1 = res >> 31;
+    res += 0x800;
+    int r2 = res >> 31;
+    u32 sr = rn_asr (res, 27);
+    if ((!(s1 ^ s2) && (s1 ^ r1)) || (!s1 && !s2 && r2) || (sr != 0 && sr != 0xffffffffu)) {
+      res = s1 && s2 ? 0x80000000u : !s1 && !s2 ? 0x7fffffffu : r1 ? 0x80000000u : 0x7fffffffu;
+      *ov = 1;
+    } else { *ov = 0; res <<= 4; }
+    res = rn_asr (res, 16);
+  } else if (form < 4) {                                 /* RND20, add (2) or subtract (3) */
+    if (form == 3) b = 0u - b;
+    res = rn_asr (a, 4) + rn_asr (b, 4) + (((a & 0xf) + (b & 0xf)) >> 4);
+    res += 0x8000;
+    res >>= 16;
+    *ov = 0;
+  } else {                                               /* RND */
+    int sb = a >> 31;
+    res = a + 0x8000;
+    int sa = res >> 31;
+    if ((rn_asr (res, 16)) && sb != sa) { *ov = 1; res = sb ? 0x8000 : 0x7fff; }
+    else { *ov = 0; res = rn_asr (res, 16); }
+  }
+  *res16 = res;
+}
+static int selftest_rnd (void)
+{
+  /* the JIT compiles a block the first time it runs, and a block of one instruction */
+  setenv ("OP1EMU_JIT_THRESH", "1", 1); setenv ("OP1EMU_JIT_MINRUN", "1", 1); setenv ("OP1EMU_JIT_MINNAT", "1", 1);
+  static const char *const name[5] = { "RND12 +", "RND12 -", "RND20 +", "RND20 -", "RND" };
+  static const char *const eng[4] = { "plain", "cached", "block engine", "JIT" };
+  u32 ra[512], rb[64];
+  int na = 0, nb = 0;
+  static const u32 bases[] = { 0x7fffffff, 0x80000000, 0x00000000, 0xffffffff, 0x77fff800, 0x7ffff800, 0x88000800,
+                               0x80000800, 0x07fff800, 0xf8000800, 0x00007fff, 0xffff8000 };
+  for (unsigned i = 0; i < sizeof bases / sizeof bases[0]; i++)
+    for (int d = -12; d <= 12; d++) ra[na++] = bases[i] + d;
+  for (int k = 0; k < 160; k++) ra[na++] = 0x7fffffffu - (rnd32 () & 0x0fffffff);
+  for (int k = 0; k < 40; k++) ra[na++] = rnd32 () << 16 | rnd32 ();
+  static const u32 bb[] = { 0x80000000, 0x80000001, 0x7fffffff, 0x7ffffffe, 0, 1, 0xffffffff, 0x800, 0x7ff, 0xfffff800,
+                            0xfffff7ff, 0x8000, 0x7fff, 0xffff8000, 0x08000000, 0xf8000000, 0x80000800, 0x7ffff800 };
+  for (unsigned i = 0; i < sizeof bb / sizeof bb[0]; i++) rb[nb++] = bb[i];
+  long cases = 0, bad = 0, plainpath = 0, cov = 0;
+  long bad_e[4] = { 0 };
+  int shown = 0, prog = 0;
+  for (int form = 0; form < 5; form++)
+  for (int hl = 0; hl < 2; hl++)
+  for (int multi = 0; multi < 2; multi++) {
+    int aopcde = form == 4 ? 12 : 5, aop = form == 4 ? 3 : form, x = form == 2 || form == 3;
+    u16 w[4] = { (u16) (0xc400 | multi << 11 | hl << 5 | aopcde), (u16) (aop << 14 | x << 12 | 0 << 9 | 1 << 3 | 2), 0, 0 };
+    /* each program at its own address: the instruction, then a jump to itself */
+    u32 code = SL_CODE + 0x2000 + 0x40 * prog++, len = multi ? 8 : 4, end = code + len;
+    for (int i = 0; i < 4; i++) mem_write16 (code + 2 * i, w[i]);
+    mem_write16 (code + (multi ? 8 : 4), 0x2000);
+    for (int e = 0; e < 4; e++)
+    for (int ia = 0; ia < na; ia++)
+    for (int ib = 0; ib < (form == 4 ? 1 : nb); ib++) {
+      u32 a = ra[ia], b = rb[ib], want16;
+      int ov;
+      rn_model (form, a, b, &want16, &ov);
+      u32 r[8];
+      memset (&cpu->state, 0, sizeof cpu->state);
+      cec.ipend = IVG15_B;
+      for (int i = 0; i < 8; i++) DREG (i) = r[i] = 0x01010101u * (i + 1);
+      DREG (0) = r[0] = 0xdeadbeef; DREG (1) = r[1] = a; DREG (2) = r[2] = b;
+      PCREG = code;
+      int ex = 0;
+      emu_dcache = e != 0; emu_jit = e == 3;
+      if (ia == 0 && ib == 0) bfin_fast_flush ();   /* each engine builds its own blocks (the JIT counts them then) */
+      if (e < 2) ex = emu_step_one ();
+      else {
+        for (int g = 0; g < 8 && !ex; g++) {
+          emu_insns = 0x10000 - 3;           /* back after a few instructions: the 65536th */
+          int q = emu_guard (sl_go, 0);
+          if (q || sl_ret == 2) { ex = 1; break; }
+          if (sl_ret == 0) break;
+          plainpath++; ex = emu_step_one ();
+        }
+      }
+      u32 e0 = hl ? (want16 << 16 | (r[0] & 0xffff)) : ((r[0] & 0xffff0000u) | (want16 & 0xffff));
+      /* the flags as GDB's code sets them: AZ from the whole result; AN from bit 15, but for RND from the sign of
+         the 32-bit result (its saturated 0x8000 a positive int: AN clear) */
+      int az = want16 == 0;
+      int an = form == 4 ? (!ov && (want16 >> 31)) : (want16 & 0x8000) != 0;
+      int ok = !ex && DREG (0) == e0 && PCREG == end
+               && ASTATREG (az) == (u32) az && ASTATREG (an) == (u32) an && ASTATREG (v) == (u32) ov && ASTATREG (vs) == (u32) ov;
+      for (int i = 1; i < 8; i++) if (DREG (i) != r[i]) ok = 0;
+      cases++; cov += ov;
+      if (!ok) {
+        bad++; bad_e[e]++;
+        if (shown++ < 16)
+          printf ("FAIL %s, %s, %s%s: %04x %04x  Ra %08x Rb %08x: R0 %08x (the model %08x) AZ %d AN %d V %d VS %d (%d %d %d %d)%s\n",
+                  name[form], eng[e], hl ? "H" : "L", multi ? ", multi-issue" : "", w[0], w[1], a, b, DREG (0), e0,
+                  (int) ASTATREG (az), (int) ASTATREG (an), (int) ASTATREG (v), (int) ASTATREG (vs), az, an, ov, ov,
+                  ex ? "; an exception or a stop" : "");
+      }
+    }
+  }
+  extern void bfin_jit_stats (void);
+  bfin_jit_stats ();                         /* (OP1EMU_FAST_STATS=1: what the JIT compiled, on stderr) */
+  printf ("rnd: %ld cases (5 forms x 2 halves x alone and multi-issue x 4 engines; %ld overflow), %ld wrong "
+          "(plain %ld, cached %ld, block engine %ld, JIT %ld); %ld handed to the plain path\n",
+          cases, cov, bad, bad_e[0], bad_e[1], bad_e[2], bad_e[3], plainpath);
+  return bad != 0;
+}
+
 int selftest_main (int argc, char **argv)
 {
   emu_log = stderr;
@@ -711,6 +831,7 @@ int selftest_main (int argc, char **argv)
   if (argc >= 3 && !strcmp (argv[2], "mult")) return selftest_mult ();
   if (argc >= 3 && !strcmp (argv[2], "cplb")) return selftest_cplb ();
   if (argc >= 3 && !strcmp (argv[2], "slots")) return selftest_slots (argc >= 4 ? atoi (argv[3]) : 64);
+  if (argc >= 3 && !strcmp (argv[2], "rnd")) return selftest_rnd ();
   if (argc >= 3 && !strcmp (argv[2], "jitdump")) { extern int bfin_jit_dump (int, char **); emu_log = 0; return bfin_jit_dump (argc - 3, argv + 3); }
   if (argc >= 3 && !strcmp (argv[2], "jit")) { extern int bfin_jit_selftest (int); emu_log = 0; return bfin_jit_selftest (argc >= 4 ? atoi (argv[3]) : 100000); }
   if (argc >= 3 && !strcmp (argv[2], "fast")) { extern int bfin_fast_selftest (int); emu_log = 0; return bfin_fast_selftest (argc >= 4 ? atoi (argv[3]) : 8); }

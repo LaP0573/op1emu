@@ -255,10 +255,11 @@ static int r_modff (u32 a)
 }
 static int r_fmodf (u32 a) { ret (w_of (fmodf (f_of (DREG (0)), f_of (DREG (1))))); return 1; }
 
-/* integers */
-static int r_sdiv (u32 a) { int d = DREG (1); ret (d ? (u32) ((int) DREG (0) / d) : 0); return 1; }
+/* integers. A divisor of 0 gives 0. A divisor of -1 gives 0 - n and a remainder of 0 without dividing: C leaves
+   INT_MIN / -1 undefined, x86-64 traps on it (SIGFPE), and ARM64's divide gives INT_MIN, which 0 - n keeps. */
+static int r_sdiv (u32 a) { int d = DREG (1); ret (d == -1 ? 0u - DREG (0) : d ? (u32) ((int) DREG (0) / d) : 0); return 1; }
 static int r_udiv (u32 a) { u32 d = DREG (1); ret (d ? DREG (0) / d : 0); return 1; }
-static int r_smod (u32 a) { int d = DREG (1); ret (d ? (u32) ((int) DREG (0) % d) : 0); return 1; }
+static int r_smod (u32 a) { int d = DREG (1); ret (d == -1 ? 0 : d ? (u32) ((int) DREG (0) % d) : 0); return 1; }
 static int r_umod (u32 a) { u32 d = DREG (1); ret (d ? DREG (0) % d : 0); return 1; }
 static int r_udivmod (u32 a)
 {
@@ -268,12 +269,13 @@ static int r_udivmod (u32 a)
 static int r_sdivmod (u32 a)
 {
   int n = DREG (0), d = DREG (1);
+  if (d == -1) { DREG (0) = 0u - (u32) n; DREG (1) = 0; PCREG = RETSREG; return 1; }
   DREG (0) = d ? n / d : 0; DREG (1) = d ? n % d : 0; PCREG = RETSREG; return 1;
 }
 static int r_sdiv64 (u32 a)
 {
   int64_t n = (int64_t) ((u64) DREG (1) << 32 | DREG (0)), d = (int64_t) ((u64) DREG (3) << 32 | DREG (2));
-  ret64 (d ? (u64) (n / d) : 0); return 1;
+  ret64 (d == -1 ? 0 - (u64) n : d ? (u64) (n / d) : 0); return 1;
 }
 static int r_udiv64 (u32 a)
 {

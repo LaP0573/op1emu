@@ -38,7 +38,9 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <poll.h>
+#ifdef __APPLE__
 #include <sys/clonefile.h>
+#endif
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -54,6 +56,9 @@ static u64 fork_at_ms = 6000;
 static int listen_fd = -1, conn = -1;
 static int session;                 /* 0 while booting (the zygote), else the session's number */
 static char zygote_disk[600];
+#ifndef _WIN32
+static pid_t server_pid;            /* the parent at the start (live_init): the zygote ends when its parent is another */
+#endif
 static int skip_n;                  /* frame skipping (below): 1 = every frame */
 static double slept;                /* wall seconds slept to keep pace (below) */
 extern char emu_disk_dir[512];
@@ -357,9 +362,17 @@ static void become_session (int fd)
   snprintf (dir, sizeof dir, "%s/s-%d", emu_out_dir, (int) getpid ());
   mkdir (dir, 0755);
   snprintf (disk, sizeof disk, "%s/disk", dir);
-  if (clonefile (zygote_disk, disk, 0)) {
+#ifdef __APPLE__
+  if (clonefile (zygote_disk, disk, 0))         /* an instant APFS copy; a plain copy when it cannot be made */
+#endif
+  {
     char cmd[2000];
+#ifdef __APPLE__
     snprintf (cmd, sizeof cmd, "cp -R '%s' '%s'", zygote_disk, disk);
+#else
+    /* GNU cp: a reflink where the file system has them (Btrfs, XFS), and holes kept holes (a .emmc.img with tapes) */
+    snprintf (cmd, sizeof cmd, "cp -a --reflink=auto --sparse=always '%s' '%s'", zygote_disk, disk);
+#endif
     if (system (cmd)) { fprintf (stderr, "live: could not copy the disk\n"); _exit (3); }
   }
   extern int hle_fs_rebase (const char *);
@@ -406,7 +419,7 @@ static void zygote (void)
   for (;;) {
     struct pollfd p = { listen_fd, POLLIN, 0 };
     int r = poll (&p, 1, 1000);
-    if (getppid () == 1) _exit (0);           /* the server is gone */
+    if (getppid () != server_pid) _exit (0);  /* the server is gone (an orphan's new parent need not be 1 on Linux) */
     if (r <= 0) continue;
     int c = accept (listen_fd, 0, 0);
     if (c < 0) continue;
@@ -537,6 +550,9 @@ void live_init (const char *path, u64 fork_ms)
 {
   emu_live = 1;
   fork_at_ms = fork_ms;
+#ifndef _WIN32
+  server_pid = getppid ();
+#endif
   snprintf (sock_path, sizeof sock_path, "%s", path);
   listen_fd = sock_listen (sock_path, 8);
   if (listen_fd < 0) { perror (sock_path); exit (2); }

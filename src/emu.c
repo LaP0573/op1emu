@@ -1481,6 +1481,9 @@ extern int pa_hazards, pa_sti_block;
 int wb_option (int argc, char **argv, int *i);   /* wbuf (src/wbuf.c) */
 int main (int argc, char **argv)
 {
+#if defined (__linux__)
+  { extern int emu_argc; extern char **emu_argv; emu_argc = argc; emu_argv = argv; }   /* the restart's (src/hle_dev.c) */
+#endif
   if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "msi")) { extern int msi_selftest (void); return msi_selftest (); }   /* emulator-fidelity */
   if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "wbuf")) { extern int wb_selftest (void); return wb_selftest (); }   /* wbuf */
   { extern int selftest_main (int, char **);
