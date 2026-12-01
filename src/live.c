@@ -69,6 +69,7 @@ static double wall (void)
 
 static u8 *obuf;
 static size_t olen, ocap;
+static const char *state = "booting";   /* in every status line; "stopped" once live_end runs */
 
 static void flush_out (void)
 {
@@ -78,7 +79,8 @@ static void flush_out (void)
     if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
     LOG ("live: the connection is gone (%s)\n", w < 0 ? strerror (errno) : "closed");
     sock_close (conn); conn = -1; olen = 0;
-    if (session) emu_stop ("live: the connection is gone");     /* as when a read finds it gone (read_in) */
+    /* as when a read finds it gone (read_in); not once live_end runs: it is reading the real reason (stop_why) */
+    if (session && strcmp (state, "stopped")) emu_stop ("live: the connection is gone");
     return;
   }
 }
@@ -197,7 +199,6 @@ static u64 stat_time0, stat_insns0;
 static u64 fps_frames0, fps_time0;
 static double unit_fps;
 static int h_frame_handed (u32 pc, void *a) { unit_frames++; return 0; }
-static const char *state = "booting";
 
 /* the key thread's queue (firmware-facts.md): 256 records of 16 bytes at 0x8497c7f4, its two indexes at +0x1000
    and +0x1004 */

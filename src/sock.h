@@ -87,7 +87,7 @@ static ssize_t sock_write (int fd, const void *buf, size_t n)
 }
 static void sock_close (int fd) { closesocket ((SOCKET) fd); }
 static void sock_nonblock (int fd) { u_long on = 1; ioctlsocket ((SOCKET) fd, FIONBIO, &on); }
-static void sock_cloexec (int fd) { SetHandleInformation ((HANDLE) (SOCKET) fd, HANDLE_FLAG_INHERIT, 0); }
+static inline void sock_cloexec (int fd) { SetHandleInformation ((HANDLE) (SOCKET) fd, HANDLE_FLAG_INHERIT, 0); }
 static void sock_sndbuf (int fd, int bytes) { setsockopt ((SOCKET) fd, SOL_SOCKET, SO_SNDBUF, (const char *) &bytes, sizeof bytes); }
 /* Waits up to ms for fd. Returns 1 when there is something to read (or the other side is gone), 2 when out was asked
    and the socket takes bytes again, 3 for both, 0 for neither. With no socket (fd < 0) it only waits. */
@@ -98,7 +98,7 @@ static int sock_wait (int fd, int out, int ms)
   if (WSAPoll (&p, 1, ms) <= 0) return 0;
   return ((p.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0);
 }
-static void sock_remove (const char *addr) { }       /* nothing to remove: no Unix socket's file */
+static inline void sock_remove (const char *addr) { }       /* nothing to remove: no Unix socket's file */
 
 #else
 #include <fcntl.h>
@@ -142,7 +142,7 @@ static ssize_t sock_read (int fd, void *buf, size_t n) { return read (fd, buf, n
 static ssize_t sock_write (int fd, const void *buf, size_t n) { return write (fd, buf, n); }
 static void sock_close (int fd) { close (fd); }
 static void sock_nonblock (int fd) { fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) | O_NONBLOCK); }
-static void sock_cloexec (int fd) { fcntl (fd, F_SETFD, FD_CLOEXEC); }
+static inline void sock_cloexec (int fd) { fcntl (fd, F_SETFD, FD_CLOEXEC); }
 static void sock_sndbuf (int fd, int bytes) { setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes); }
 /* Waits up to ms for fd. Returns 1 when there is something to read (or the other side is gone), 2 when out was asked
    and the socket takes bytes again, 3 for both, 0 for neither. With no socket (fd < 0) it only waits. */
@@ -152,7 +152,7 @@ static int sock_wait (int fd, int out, int ms)
   if (poll (&p, 1, ms) <= 0) return 0;
   return ((p.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0) | ((p.revents & POLLOUT) ? 2 : 0);
 }
-static void sock_remove (const char *addr) { if (strncmp (addr, "tcp:", 4)) unlink (addr); }
+static inline void sock_remove (const char *addr) { if (strncmp (addr, "tcp:", 4)) unlink (addr); }
 #endif
 
 #endif
