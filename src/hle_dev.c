@@ -291,6 +291,55 @@ static void restart_now (void *arg)
 #endif
 #endif
 }
+/* The watchdog job's copy: how long a stretch of code takes, between two addresses given in the environment
+ * (PF_ENTRY, PF_EXIT, hex): the count, the mean and the most, in core cycles, logged every 100 passes. */
+static u64 pf_t0, pf_sum, pf_most, pf_n;
+static int pf_in (u32 pc, void *a) { pf_t0 = emu_time; return 0; }
+static int pf_out (u32 pc, void *a)
+{
+  if (!pf_t0) return 0;
+  u64 d = emu_time - pf_t0; pf_t0 = 0; pf_sum += d; pf_n++; if (d > pf_most) pf_most = d;
+  if (pf_n % 100 == 0) LOG ("pf: %llu passes, %llu cycles on average, %llu at most (%.1f us on average at 400 MHz)\n", pf_n, pf_sum / pf_n, pf_most, (double) pf_sum / pf_n / 400.0);
+  return 0;
+}
+/* A read that never comes back, staged: PF_STALL=pc,n,to (hex, decimal, hex). At the n-th time the instruction at pc
+ * is reached, interrupts are masked for good and the core goes to the endless loop at `to` instead: nothing runs
+ * any more, as with a core stuck in a bus access. Time goes on, so the watchdog timer runs out. */
+static u32 pf_stall_to; static long pf_stall_n;
+static int pf_stall (u32 pc, void *a)
+{
+  if (pf_stall_n <= 0 || --pf_stall_n) return 0;
+  bu32 cec_cli (SIM_CPU *c);
+  cec_cli (cpu);
+  LOG ("pf: %.3f s: the read at %08x is made to stand for good (interrupts masked, the core at %08x)\n", (double) emu_time / 4e8, pc, pf_stall_to);
+  PCREG = pf_stall_to;
+  return 1;
+}
+void pf_init (void)
+{
+  const char *st = getenv ("PF_STALL");
+  if (st) {
+    u32 pc = strtoul (st, (char **) &st, 16); pf_stall_n = strtol (st + 1, (char **) &st, 10); pf_stall_to = strtoul (st + 1, 0, 16);
+    hook_add (pc, pf_stall, 0, "pf stall");
+  }
+  const char *a = getenv ("PF_ENTRY"), *b = getenv ("PF_EXIT");
+  if (a && b) { hook_add (strtoul (a, 0, 16), pf_in, 0, "pf entry"); hook_add (strtoul (b, 0, 16), pf_out, 0, "pf exit"); }
+}
+/* The watchdog job's copy: a system soft reset (a write of 1 to RCU0_CTL). MODEL, not known of the chip: main memory
+ * keeps its contents over the reset (the whole of DDR is written to OUT/ddr-kept.bin and read back before the image is
+ * laid down at the next start), every other memory starts as at power on. The bootloader is not modelled. */
+void emu_soft_reset (void)
+{
+  char f[700];
+  snprintf (f, sizeof f, "%s/ddr-kept.bin", emu_out_dir);
+  FILE *o = fopen (f, "wb");
+  u8 *m = mem_ptr (0x80000000);
+  if (o && m) { fwrite (m, 1, 0x10000000, o); fclose (o); }
+  LOG ("reset: %.3f s: a system reset is asked of the reset control (RCU0_CTL = 1) at %08x; main memory kept in %s\n", (double) emu_time / CCLK_HZ, PCREG, f);
+  fprintf (stderr, "reset: a system reset asked at %.3f s, PC %08x\n", (double) emu_time / CCLK_HZ, PCREG);
+  if (emu_restart_max <= emu_restarted) { emu_stop ("a system reset was asked (--restart N to boot it again)"); return; }
+  event_at (emu_time + CCLK_HZ / 1000, restart_now, 0);
+}
 #define QUIT_SEND_RETURN 0x8c0b2c16   /* the quit path's call of the send (0x8c0b2c0e): other 0x51s go on at the start */
 static int h_ctl_send (u32 pc, void *a)
 {
@@ -313,12 +362,14 @@ void hle_dev_init (void)
 {
   if (emu_restart_max > 0) hook_add (0x11a00cf0, h_ctl_send, 0, "the keyboard controller's send (restart)");
   hook_add (0x8c0e0f4c, h_fm_tune_wait, 0, "fm tune wait");
+  hook_add (0x8c0e3684, h_i2c_transfer, 0, "i2c_transfer");
+  { extern int msi_mode; if (!msi_mode) {   /* emulator-fidelity: with --msi the driver's own code runs */
   hook_add (0x8c06004c, h_rsi, (void *) 0, "rsi read block");
   hook_add (0x8c0600d8, h_rsi, (void *) 0, "rsi read blocks");
   hook_add (0x8c060ad8, h_rsi, (void *) 1, "rsi write blocks");
   hook_add (0x8c060b88, h_rsi, (void *) 1, "rsi write blocks");
-  hook_add (0x8c0e3684, h_i2c_transfer, 0, "i2c_transfer");
   { extern int tm_dev; if (tm_dev) hook_add (0x8c060c28, h_rsi_switch, 0, "rsi CMD6 switch (timing)"); }
+  } }
   hook_add (0x8c0567f0, h_kb_request, 0, "kb_request");
   hook_add (0x8c055fb4, h_spi_flash_read, 0, "spi_flash_read");
 }

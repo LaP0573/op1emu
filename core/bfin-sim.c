@@ -673,6 +673,7 @@ dagadd_val (bu64 i, bu64 l, bu64 b, bs32 M)
 static bu32
 dagadd (SIM_CPU *cpu, int dagno, bs32 M)
 {
+  { extern int pa_hazards; void pa_circ (bu32, bu32, bu32, bs32); if (__builtin_expect (pa_hazards, 0)) pa_circ (IREG (dagno), LREG (dagno), BREG (dagno), M); }
   bu32 res = dagadd_val (IREG (dagno), LREG (dagno), BREG (dagno), M);
   STORE (IREG (dagno), res);
   return res;
@@ -730,6 +731,7 @@ dagsub_val (bu64 i, bu64 l, bu64 b, bs32 M)
 static bu32
 dagsub (SIM_CPU *cpu, int dagno, bs32 M)
 {
+  { extern int pa_hazards; void pa_circ (bu32, bu32, bu32, bs32); if (__builtin_expect (pa_hazards, 0)) pa_circ (IREG (dagno), LREG (dagno), BREG (dagno), -M); }
   bu32 res = dagsub_val (IREG (dagno), LREG (dagno), BREG (dagno), M);
   STORE (IREG (dagno), res);
   return res;
@@ -1279,8 +1281,12 @@ reg_write (SIM_CPU *cpu, int grp, int reg, bu32 value)
     /* Writes to CYCLES2 goes to the shadow.  */
     whichreg = &CYCLES2SHDREG;
   else if (whichreg == &SEQSTATREG)
-    /* Register is read only -- discard writes.  */
-    return;
+    {
+      /* fidelity-sec: on Blackfin+ bits 20 (CPARINT), 19 (NSPECABT) and 10 (SYSNMI) are written 1 to clear
+         (Programming Reference, table 4-15); the rest is read only.  */
+      SEQSTATREG &= ~(value & 0x180400);
+      return;
+    }
   else if (whichreg == &EMUDAT_INREG)
     /* Writes to EMUDAT goes to the output.  */
     whichreg = &EMUDAT_OUTREG;

@@ -29,6 +29,12 @@
 #include "emu.h"
 
 extern int tm_cpu;
+/* wbuf (src/wbuf.c, --wbuf): the stores that leave the core are followed there. Every hook here is marked "wbuf" */
+extern int wb_on;
+u64 wb_put (int cls, u32 addr, u64 now, u32 hold); void wb_fill (u32 addr, u64 now, u32 hold);
+u64 wb_sync (u32 pc, int ssync, u64 arrive, u64 now); void wb_pc (u32 pc, u64 now); int wb_watch_pc (u32 pc); void wb_init (void);
+enum { WB_UNC = 0, WB_WT, WB_VICTIM, WB_FLUSH, WB_MMR };
+#define WB_FILL(a, t, hold) do { if (__builtin_expect (wb_on, 0)) wb_fill (a, t, hold); } while (0)
 typedef int64_t s64;
 typedef int32_t s32;
 
@@ -77,10 +83,12 @@ static u32 k_mmr_rd, k_mmr_wr, k_cmmr_rd, k_irq;
 
 /* ------------------------------------------------------------------ what each 4 KiB page is */
 enum { MK_L1 = 0, MK_L2, MK_ROM, MK_DDR, MK_UNC, MK_MMR, MK_CMMR };
+int tm_page_kind (u32 a) { extern u8 *tm_mkind_get (void); u8 *m = tm_mkind_get (); return m ? m[a >> 12] : -1; }
 static u8 *mkind;                 /* by page; refreshed with the CPLBs (src/emu.c calls tm_cpu_page for each RAM page) */
 static u8 *mwt;                   /* by page: 1 where the CPLB says write-through (bit 14) */
 /* a page's kind: `cacheable` is the data CPLB's word for it (bit 12, L1 cacheable), 0 without one or with the CPLBs
    off (the caches then do not run) */
+u8 *tm_mkind_get (void) { return mkind; }
 void tm_cpu_page (u32 pg, u32 cacheable)
 {
   if (!mkind) {
@@ -102,6 +110,9 @@ void tm_cpu_page (u32 pg, u32 cacheable)
 /* ------------------------------------------------------------------ the caches (tags only) */
 struct cline { u32 tag; u8 valid, dirty; u64 lru; };
 static struct cline *ic, *dc;     /* sets x ways */
+static u8 *dc_stale;              /* emulator-parity, --cache-model: by data cache entry, 1 when a DMA wrote memory under it */
+extern int pa_cache;
+void pa_cache_find (int what, u32 a, const char *who);
 static u64 lru_clock;
 static u64 port_free[3];          /* DDR, L2/ROM, (spare): when the port is free again */
 static u64 wb_done[64];           /* the write buffer: when each entry has gone out (a ring) */
@@ -121,7 +132,7 @@ static inline u64 port_take (u8 k, u64 now, u32 hold)
   return start;
 }
 /* a write into the write buffer (a store that missed, or a line put out): the stall, if the buffer is full */
-static u64 wbuf_put (u8 k, u64 now, u32 hold)
+static u64 wbuf_put (u8 k, u64 now, u32 hold, int cls, u32 a)
 {
   u64 stall = 0;
   u64 *slot = &wb_done[wb_head % k_wb_depth];
@@ -129,6 +140,7 @@ static u64 wbuf_put (u8 k, u64 now, u32 hold)
   u64 start = port_take (k, now, hold);
   *slot = start + hold;
   wb_head++;
+  if (__builtin_expect (wb_on, 0)) stall += wb_put (cls, a, now, hold);   /* wbuf */
   return stall;
 }
 /* look up (and fill on a miss) the line holding address a in a cache of `sets` sets and `ways` ways; answers the
@@ -142,6 +154,7 @@ static inline struct cline *lookup (struct cline *c, u32 sets, int ways, u32 a, 
     if (!s[w].valid ? (v->valid || v > &s[w]) : (v->valid && s[w].lru < v->lru)) v = &s[w];
   }
   if (victim) *victim = *v;
+  if (c == dc && dc_stale) dc_stale[v - dc] = 0;
   v->valid = 1; v->dirty = 0; v->tag = line; v->lru = ++lru_clock;
   *hit = 0;
   return v;
@@ -159,6 +172,7 @@ static u64 ifetch (u32 a, u64 now)
   st_imiss++;
   u32 first = k == MK_L2 || k == MK_ROM ? k_l2_first : k_ddr_first, line = k == MK_L2 || k == MK_ROM ? k_l2_line : k_ddr_line;
   u64 start = port_take (k, now, line);
+  WB_FILL (a, now, line);   /* wbuf: asked at now (reads go before waiting writes there) */
   return start - now + first;
 }
 
@@ -174,6 +188,7 @@ void tm_data (u32 a, int size, int write)
     struct cline *s = dc + (line & (k_dc_sets - 1)) * 2;
     struct cline *e = s[0].tag == line && s[0].valid ? &s[0] : s[1].tag == line && s[1].valid ? &s[1] : 0;
     if (e) {
+      if (__builtin_expect (dc_stale != 0, 0) && dc_stale[e - dc]) pa_cache_find (write ? 3 : 2, a, 0);
       e->lru = ++lru_clock;
       e->dirty |= write;
       st_dacc++;
@@ -186,13 +201,13 @@ void tm_data (u32 a, int size, int write)
   case MK_CMMR: if (!write) stall = k_cmmr_rd; break;
   case MK_MMR:
     st_mmr++;
-    if (write) stall = wbuf_put (k, now, k_mmr_wr);
+    if (write) stall = wbuf_put (k, now, k_mmr_wr, WB_MMR, a);
     else stall = k_mmr_rd;
     break;
   case MK_UNC:
     st_unc++;
-    if (write) stall = wbuf_put (k, now, k_ddr_wr);
-    else { u64 s = port_take (k, now, k_ddr_unc); stall = s - now + k_ddr_unc; }
+    if (write) stall = wbuf_put (k, now, k_ddr_wr, WB_UNC, a);
+    else { u64 s = port_take (k, now, k_ddr_unc); stall = s - now + k_ddr_unc; WB_FILL (a, now, k_ddr_unc); /* wbuf */ }
     break;
   default: {
     u32 lines = ((a + size - 1) >> 5) != (a >> 5) ? 2 : 1;
@@ -206,7 +221,7 @@ void tm_data (u32 a, int size, int write)
         struct cline *e = s[0].valid && s[0].tag == line ? &s[0] : s[1].valid && s[1].tag == line ? &s[1] : 0;
         if (e) e->lru = ++lru_clock;
         else st_dwmiss++;
-        stall += wbuf_put (k, now + stall, k == MK_DDR ? k_ddr_wr : k_l2_wr);
+        stall += wbuf_put (k, now + stall, k == MK_DDR ? k_ddr_wr : k_l2_wr, WB_WT, at);
       } else if (write) {
         /* write-back (the firmware's CPLBs): a hit dirties the line; a miss fills the line first, as a read */
         struct cline old;
@@ -217,10 +232,11 @@ void tm_data (u32 a, int size, int write)
           if (old.valid && old.dirty) {
             st_wback++;
             u8 vk = mkind[(old.tag << 5) >> 12];
-            stall += wbuf_put (vk, now + stall, vk == MK_DDR ? k_ddr_wb : k_l2_line);
+            stall += wbuf_put (vk, now + stall, vk == MK_DDR ? k_ddr_wb : k_l2_line, WB_VICTIM, old.tag << 5);
           }
           u32 first = k == MK_DDR ? k_ddr_first : k_l2_first, hold = k == MK_DDR ? k_ddr_line : k_l2_line;
           u64 t = now + stall, s = port_take (k, t, hold);
+          WB_FILL (at, t, hold);   /* wbuf */
           stall += s - t + first;
         }
       } else {
@@ -232,16 +248,47 @@ void tm_data (u32 a, int size, int write)
           if (old.valid && old.dirty) {        /* the victim goes out first, through the buffer */
             st_wback++;
             u8 vk = mkind[(old.tag << 5) >> 12];
-            stall += wbuf_put (vk, now + stall, vk == MK_DDR ? k_ddr_wb : k_l2_line);
+            stall += wbuf_put (vk, now + stall, vk == MK_DDR ? k_ddr_wb : k_l2_line, WB_VICTIM, old.tag << 5);
           }
           u32 first = k == MK_DDR ? k_ddr_first : k_l2_first, hold = k == MK_DDR ? k_ddr_line : k_l2_line;
           u64 t = now + stall, s = port_take (k, t, hold);
+          WB_FILL (at, t, hold);   /* wbuf */
           stall += s - t + first;
         }
       }
     }
   } }
   if (stall) { st_stall_d += stall; emu_time += stall; }
+}
+
+/* emulator-parity, --cache-model: a DMA transfer of n bytes at a (write: into memory). The cache holds tags only, so
+   what is modelled is where the cache and memory part: a DMA write under a line the cache holds leaves the cache with
+   the old bytes (every CPU read of it until the line is filled again is stale: flagged in tm_data), and a DMA read of
+   memory under a dirty line reads the bytes of before the CPU's writes. */
+static u8 dma_kind_seen[8];
+void tm_dma (u32 a, u32 n, int write, const char *who)
+{
+  if (!pa_cache || !dc || !n) return;
+  if (!dc_stale) dc_stale = calloc (k_dc_sets * 2, 1);
+  for (u32 line = a >> 5; line <= (a + n - 1) >> 5; line++) {
+    u8 k = mkind[(line << 5) >> 12];
+    if (!(dma_kind_seen[k] & (write ? 2 : 1))) { dma_kind_seen[k] |= write ? 2 : 1; pa_cache_find (k <= MK_DDR && k != MK_L1 ? 5 : 4, line << 5, who); }
+    if (k == MK_L1 || k > MK_DDR) continue;
+    struct cline *s = dc + (line & (k_dc_sets - 1)) * 2;
+    for (int w = 0; w < 2; w++)
+      if (s[w].valid && s[w].tag == line) {
+        if (write) { dc_stale[&s[w] - dc] = 1; pa_cache_find (s[w].dirty ? 1 : 0, line << 5, who); }
+        else if (s[w].dirty) pa_cache_find (6, line << 5, who);
+      }
+  }
+}
+/* for the self-test: is the line of a in the data cache (1), dirty (2), stale (4) */
+int tm_dc_state (u32 a)
+{
+  u32 line = a >> 5;
+  struct cline *s = dc + (line & (k_dc_sets - 1)) * 2;
+  for (int w = 0; w < 2; w++) if (s[w].valid && s[w].tag == line) return 1 | (s[w].dirty ? 2 : 0) | (dc_stale && dc_stale[&s[w] - dc] ? 4 : 0);
+  return 0;
 }
 
 /* the cache instructions: FLUSH, FLUSHINV (data), IFLUSH (instructions), PREFETCH */
@@ -259,17 +306,19 @@ static u64 cache_op (int op, u32 a, u64 now)
   if (op == 0) {                  /* PREFETCH: the line filled without a wait */
     int hit;
     lookup (dc, k_dc_sets, 2, a, &hit, 0);
-    if (!hit) port_take (k, now, k == MK_DDR ? k_ddr_line : k_l2_line);
+    if (!hit) { u32 h = k == MK_DDR ? k_ddr_line : k_l2_line; port_take (k, now, h); WB_FILL (a, now, h); /* wbuf */ }
     return 0;
   }
   u64 stall = 0;
   for (int w = 0; w < 2; w++)
     if (s[w].valid && s[w].tag == line) {
-      if (s[w].dirty) { st_wback++; stall += wbuf_put (k, now, k == MK_DDR ? k_ddr_wb : k_l2_line); s[w].dirty = 0; }
+      if (s[w].dirty) { st_wback++; stall += wbuf_put (k, now, k == MK_DDR ? k_ddr_wb : k_l2_line, WB_FLUSH, line << 5); s[w].dirty = 0; }
       if (op == 1) s[w].valid = 0;    /* FLUSHINV */
     }
   return stall;
 }
+
+void tm_cache_op_test (int op, u32 a) { cache_op (op, a, emu_time); }
 
 /* ------------------------------------------------------------------ what each instruction is, for the model */
 enum { BR_NONE, BR_COND, BR_JUMP, BR_CALL, BR_JUMPA, BR_CALLA, BR_RTS, BR_RTI, BR_RTX, BR_RTN, BR_RTE, BR_JUMPP,
@@ -550,11 +599,13 @@ static void step (const struct tm_dsc *d, u32 pc, int len)
   if (d->extra) { now += d->extra; st_extra_pp += d->extra; }
   if (d->flags & (FL_SYNC | FL_CACHE)) {
     if (d->flags & FL_SYNC) {         /* SSYNC / CSYNC: the write buffer drains */
-      u64 last = 0;
+      u64 last = 0, arrive = now;   /* (arrive: wbuf) */
       for (u32 i = 0; i < k_wb_depth; i++) if (wb_done[i] > last) last = wb_done[i];
       if (last > now) { st_stall_wb += last - now; now = last; }
+      if (__builtin_expect (wb_on, 0)) { u64 w = wb_sync (pc, mem_read16 (pc) == 0x0024, arrive, now); st_stall_wb += w; now += w; }   /* wbuf */
     } else now += cache_op (d->cop, PREG (d->sreg), now);
   }
+  if (__builtin_expect (wb_on, 0) && wb_watch_pc (pc)) wb_pc (pc, now);   /* wbuf: the scheduler's restore */
   if (now != t0) emu_time = now;
 }
 
@@ -569,6 +620,7 @@ void tm_classify (void *dsc, u32 pc, const u16 *words, int len)
   /* anything for the model to do beyond the fetch (the engine's quick path, core/bfin-fast.c, skips the rest);
      a register defined must be recorded, and the ROM's own code is watched for its calls' returns */
   d->any = d->br || d->flags || d->extra || d->def_ld || d->def_mv || (pc >> 19) == (0x04000000 >> 19) ? 1 : d->use ? 2 : 0;
+  if (__builtin_expect (wb_on, 0) && wb_watch_pc (pc)) d->any = 1;   /* wbuf: the watched PCs always come through step */
 }
 size_t tm_dsc_size (void) { return sizeof (struct tm_dsc); }
 void tm_step_dsc (const void *dsc, u32 pc, int len) { step ((const struct tm_dsc *) dsc, pc, len); }
@@ -608,6 +660,7 @@ void tm_cpu_init (void)
   dc = calloc (k_dc_sets * 2, sizeof *dc);
   bp = calloc (k_bp_sets * bp_ways, sizeof *bp);
   if (!mkind) tm_cpu_page (0, 0);
+  wb_init ();   /* wbuf */
   { extern int emu_rom_real; rom_measure = emu_rom_real; }
   /* every branch's own cost comes from the predictor: the instruction itself one cycle */
   for (int i = DLY_RET; i <= DLY_ABS; i++) bfin_dly[i] = 1;

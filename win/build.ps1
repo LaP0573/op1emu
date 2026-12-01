@@ -29,7 +29,7 @@ $flags = @('-O3', $arch)
 if (-not $NoLto) { $flags += @('-flto', '-fuse-ld=lld') }
 $flags += @('-g', '-w', '-I', 'win/include', '-I', 'core', '-I', 'src', '-include', 'win/win_compat.h')
 $src = @('src/emu.c', 'src/devices.c', 'src/hle.c', 'src/rom.c', 'src/hle_fs.c', 'src/hle_dev.c', 'src/hle_input.c',
-         'src/selftest.c', 'src/usbmidi.c', 'src/live.c', 'src/timing.c', 'src/timing_cpu.c', 'core/bfin-sim.c', 'win/win_compat.c', '-lws2_32', '-lwinmm')
+         'src/selftest.c', 'src/usbmidi.c', 'src/live.c', 'src/timing.c', 'src/timing_cpu.c', 'src/parity.c', 'src/wbuf.c', 'src/msi.c', 'src/msi_sync.c', 'core/bfin-sim.c', 'win/win_compat.c', '-lws2_32', '-lwinmm')
 
 Push-Location -LiteralPath $root
 try {

@@ -807,6 +807,62 @@ The owner's second M1 Max (macOS 27.2) runs emulator jobs for this Mac: `scripts
   - the screens visited before the music: the line input reaches the master 7.2 dB lower on the start's tape screen than after the synth key.
 - `--watch` writes `t=` as the instruction count, not the time: time a watch by what it watches (BEIGNET's state: four chunk writes a block).
 
-## Parity modes (2026-11-28, emulator-parity) — NOT installed in stable
+## Parity modes (2026-11-28, emulator-parity) — in op1emu since 2026-11-30, off unless asked for
 
-A build beside `emulator/`, `.-parity/work/op1emu` (sources `emulator-parity/work/src/parity.c` and small hooks; with no new option its log is stable's), adds optional checks and models for what silicon does and the emulator did not: `--hazards` (ADI's anomalies 19000010/45/47/54/58, the ABI between pack code and the firmware, circular addressing by the book), `--anomaly-sti`, `--sec-nest` (provisional), `--irq-jitter`, `--cache-model`, `--l1-parity`, `--ram-garbage`, `--freeze-stop`, `--fatal-stop`, and the test inputs `--inject-nmi`, `--inject-exc`, `--late-irq`, `--poke-audio`, `--mem-out`. `op1emu --self-test parity` runs 32 planted cases. What they found, and what is still not modelled: `research/reports/2026-11-28/emulator-parity.md`; the firmware facts: os/cpu.md's section of the same date.
+`src/parity.c` and small hooks (with no new option a run is the earlier build's, byte for byte) add optional checks and models for what silicon does and the emulator did not: `--hazards` (ADI's anomalies 19000010/45/47/54/58, the ABI between pack code and the firmware, circular addressing by the book), `--anomaly-sti`, `--sec-nest` (provisional), `--irq-jitter`, `--cache-model`, `--l1-parity`, `--ram-garbage`, `--freeze-stop`, `--fatal-stop`, and the test inputs `--inject-nmi`, `--inject-exc`, `--late-irq`, `--poke-audio`, `--mem-out`. `op1emu --self-test parity` runs 76 planted cases (32 of the parity modes, 44 of the event controller). What they found, and what is still not modelled: `research/reports/2026-11-28/emulator-parity.md`; the firmware facts: os/cpu.md's section of the same date.
+
+## The eMMC host, the write buffers and the event controller by the book (2026-11-30, emulator-fidelity and its merge) — all off unless asked for
+
+Three models from the fidelity work of the night of 2026-11-30 (open-field `research/reports/2026-11-30/emulator-fidelity.md`), merged with the parity modes of 2026-11-28 they stand on (`src/parity.c`). The reports and the soak's runs are in the owner's open-field work folder, not in this repository; the numbers that matter are below.
+
+### What each is
+
+- **`--msi raw|yaffs` (`src/msi.c`, `src/msi_sync.c`).** The eMMC host (MSI0, Synopsys's DesignWare block) at register level and a card behind it (JEDEC's eMMC states and commands). With `raw` TE's driver runs: the card's start, every read and write of the tapes' raw partitions, the interrupt (system source 72, a level). With `yaffs` TE's yaffs runs on the card too and no file hook is left; it needs `--rom FILE` (yaffs calls the boot ROM function at `0x040204ec`, which the stand-ins lack). The host folder is laid onto the card by the firmware's own yaffs calls, right behind its mount (`--msi-sync-only` does only that and unmounts); a manifest beside the card's file says what the card holds, so a later run moves only what changed in the folder.
+- **`--wbuf` (`src/wbuf.c`).** Stores leaving the core (uncached stores, dirty lines replaced or flushed, system-register writes) go through a Read/Write buffer and a Fill/Victim buffer that drain at the timing model's costs (`--timing unit` or `cpu`). It counts the stores pending at each interrupt's entry by source, at the scheduler's restore, at every SSYNC and CSYNC by address, and inside the eMMC's transfers. `--wbuf-observe` counts and changes no time.
+- **`--sec-book`, `--sec-nest` (`src/sec2.c`).** The system event controller, the trigger unit, the watchdog, the reset unit and the chip's id word, written from ADI's hardware reference: a source is pending until the core's acknowledge (the write of CEC_SID), then active until the end register is written; level sources; the fault side with both delays; the watchdog's expiry to the core as an NMI through trigger master 37 and slave 18, and the reset behind it. `--sec-nest` also hands a pending source of higher priority to the core while another's handler runs, as the book says and the unit does. `--msi` and `--sec-nest` turn the book's controller on.
+
+### Off means the earlier build, byte for byte
+
+The fidelity tree had replaced the event controller for every run: with no option its registers already read otherwise (the watchdog pack's line of the reset unit's registers; SEQSTAT's start value; the controller's reset bits) and `emu.log` had other lines. For the stable build the earlier controller is kept word for word (`src/devices.c`, `sec_book` 0) and the book's is chosen at the start by its options. With none of the new options:
+
+- **The suite** (nine cases, relative paths): bench, tape, keys, packs, rom, n1, the two self-tests and rom-compare ALL SAME against the stable build `3407d35f…`, every output file (184 to 778 files a case, 11 to 85 s of CPU a run). The six checkpoint streams the same: 17,838 checkpoints, 281 of them with the hash of all memory. `--no-jit` (bench, tape), `--timing unit` (bench, tape, keys, packs: 693 to 745 files, 57 to 134 s of CPU) and `--timing dev` (bench, tape) the same.
+- **A soak pair with the owner's 24 packs of the day** (base 49, cedar 13, watchdog 22; three segments of ten minutes with restarts, 88 G instructions each, a checkpoint every 2^20): under `--timing unit` 1,930 s of the unit's time, 251,772 checkpoints; plain (the JIT on) 1,729 s, 251,772 checkpoints. Every file of every segment the same (the log, the frames and shots, the audio, the disk's files, the eMMC image), and every checkpoint's registers, events and system registers. A strict pair on this Mac with relative paths (two segments, 1,196 s): the memory hashes too.
+- The suite fails a run that did not happen (status 126/127, no CPU time, no stop line), and every run above is RUN-OK by open-field's run check.
+- The speed is the stable build's within the noise of a busy Mac (the suite's CPU seconds: 0.78 to 1.23 times, timing runs 0.98 to 1.03).
+
+One thing shows between any two runs on two copies of a disk, in the stable build too, and is not the merge's: a directory entry's number in the scratch memory of the directory handles (`0x83f00010`, 3 bytes) is a hash of the host's path of the disk (`src/hle_fs.c`, `h_readdir`; `h_stat` hashes the firmware's path). So the memory hash of two runs compares only when both name the disk by the same relative path, as the suite does.
+
+### What is from the books, from the unit, and guessed
+
+- **From the books:** every register of MSI0 the driver touches, its resets, command-done and the timeouts, the IDMAC's chained descriptors, the level interrupt; the event controller's flow, its prioritizer, the fault interface, the trigger unit's 102 slave registers, the watchdog's three registers, the reset unit's bits; the store buffers' rules (a store is complete for the core when it executes; reads may go before queued writes; CSYNC waits for the core's own buffer, SSYNC also for the system's acknowledgement; an interrupt does not wait).
+- **From the unit:** the card's size (30,375,936 sectors), the 50 MHz clock, erased sectors read 00, a read's 48 ns a byte and 60 us before the first block (fitted to the unit's mount times), SEC0_CCTL0 reading `0x10001`, the fault's delay counting the 100 MHz clock, the id word `0x2280a0cb`, nesting (the most handlers at once 3).
+- **Guessed:** a write's 80 ns a byte and 300 us busy (the unit seems to need about 1.3 ms for a 4 KiB write), a switch's 20 us, a flush's 3 ms, an erase's 2 ms; the card's identity (CID, EXT_CSD: invented); both buffer depths (8 and 2), four posted register writes, SSYNC's 8-cycle acknowledgement, a core write taking twice as long while the eMMC's DMA runs, every `--wbuf-stall` condition; that a level source is pending again at its end when its line still stands.
+- **Known wrong:** the reset unit's values a few seconds after a start. The model reads `RCU0 MSG 10000 STAT 21 CTL 300 BCODE 0`; the unit reads `MSG 0 STAT 2100 CTL 100 BCODE 10` (watchdog 22's line, three starts of 2026-11-30). `os/contradictions.md` has the row.
+- **Coarser than silicon:** the eMMC's data moves a 512-byte block at a time.
+
+### The soak (2026-11-30)
+
+The owner's exact pack set (`tools/unit_parity.py` on a fresh copy of the disk: 24 packs, the unit's start log of 11:42), segments of 490 s of the unit's time, each next one booting the disk the one before left (the end may fall mid-action: a take, a reel load), the integration soak's seeded input (fuzz profiles, reel switches, takes, drumchop's lift and drop, guitar on the line input, sounds saved).
+
+| Options | Unit time | Result |
+| --- | --- | --- |
+| `--timing unit --msi yaffs --sec-nest` | 32.7 min, 4 segments in two chains | clean; source 72 raised 688,588 times; 3,743 nestings (72 into the audio's handler 2,500 times), at most 3 handlers at once; a restart after an unclean stop mounts in 1,273 ms with yaffs's scan (the unit: 1.24 to 1.35 s) |
+| `--msi yaffs --sec-nest` (the JIT on) | 32.7 min, 4 segments | clean |
+| `--timing unit --msi yaffs --sec-nest --wbuf` | 16.3 min, 2 segments | clean; a main-memory store waiting at 20 percent of source 72's entries |
+| `--timing unit --msi raw` | 24.5 min, 3 segments | clean; 59,785 data commands |
+| `--timing unit --sec-nest` | 32.7 min, 4 segments | clean; 964 nestings, all the audio's source into the display's |
+| `--timing unit --wbuf` | 16.3 min, 2 segments | clean |
+| `--timing unit --sec-book` | 16.3 min, 2 segments | clean |
+
+Clean: no fault, assert or exception, 24 packs run and none left out in every start, no switch-off, no refusal, no guard line, the same kinds of error lines as the stable build on the same input (late audio blocks under `--timing unit`, 3 to 12 a segment in both; the FM radio's and the class-D's lines).
+
+**The sound** (`tools/audio_ab`, the generated line input through an amp sound and the master, 37 to 41 s): `--msi raw`, `--sec-nest`, `--sec-book` and `--wbuf` against a run without them: IDENTICAL, every sample. On the card, `--sec-nest` and `--sec-nest --wbuf` against the card alone: IDENTICAL. **The card against the host folder: DIFFERENT by rounding** (the first frame of the signal on; at most 1,966 of 2^31, -120.8 dBFS; the null residual -107.5 dB; every figure the same to 0.00 dB). Not explained: a later start alone (`--timing dev`) leaves the sound identical. With TE's yaffs running, the firmware's heap is laid out otherwise; what in the amp's path reads that is not found.
+
+**Found and fixed by the soak:** the sync left every file with a dot first off the card, the base's `user/pf/.sounds`, `.options`, `.engines` and `.seq` among them, so a start on the card had no ride and no option (and the fidelity night's "cedar 10 set on the card" never rendered cedar: the correction is at the top of that report). A test that starts on the card and looks for the options and a ride fails on the build before and passes after.
+
+### Limits
+
+- `--msi` is for batch runs: the live view (`hle_fs_rebase`), the door's file writes from the host side and `--json-keys` assume the host folder.
+- Files the firmware writes on the card are not copied back to the host folder.
+- A freshly written card is cleaned for the first 150 s or so (source 72 at 300 to 440 a second); the unit's 95 to 165 a second are reached after that.
+- `--freeze-stop` needs 15 s or more with `--timing unit` (some sets draw 30 frames a second there, and the 256-frame report lines are 8.5 s apart).

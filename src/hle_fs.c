@@ -355,11 +355,26 @@ static int h_get_error (u32 pc, void *a) { ret ((u32) last_error); return 1; }
    0x8c0a43d4 yaffs_mount (path, read only, skip checkpoint): the disk is there; 0x8c0a731c yaffs_root (device):
    a root object for the relative paths, which the hooks ignore */
 static int h_emmc_init (u32 pc, void *a) { LOG ("fs: the eMMC's start is not run (HLE disk)\n"); ret (0); return 1; }
+static int mount_ret_armed;
+static int h_mount_ret (u32 pc, void *a)
+{
+  if (mount_ret_armed) { mount_ret_armed = 0; LOG ("fs: the eMMC's start answered %d (--msi raw)\n", (int) DREG (0)); DREG (0) = 0; }
+  return 0;
+}
 static int h_mount (u32 pc, void *a)
 {
   char p[256];
   mem_read_str (DREG (0), p, sizeof p);
   LOG ("fs: mount %s -> 0 (HLE disk %s)\n", p, emu_disk_dir);
+  { extern int msi_mode;
+    if (msi_mode == 1) {   /* emulator-fidelity, --msi raw: the driver's start (yaffs's "initialise" of the device 0x8402189c) runs
+                              in the mount's place; the mount's caller then gets 0 */
+      static int hooked;
+      mount_ret_armed = 1;
+      if (!hooked++) hook_add (RETSREG, h_mount_ret, 0, "the mount's return (--msi raw)");
+      DREG (0) = 0x8402189c; PCREG = 0x8d5014b4;
+      return 1;
+    } }
   ret (0);
   return 1;
 }
@@ -420,7 +435,11 @@ static void fs_hook (u32 pc, hook_fn fn, void *arg, const char *name, int kind)
 
 void hle_fs_init (void)
 {
-  hook_add (0x8d5014b4, h_emmc_init, 0, "emmc_init");
+  /* emulator-fidelity (--msi, src/msi.c): with "yaffs" the firmware's own yaffs runs on the card: no hook here at all;
+     with "raw" the eMMC's start runs (the mount hook goes to it), yaffs stays the host folder */
+  { extern int msi_mode; void msi_sync_init (void);
+    if (msi_mode == 2) { msi_sync_init (); return; }
+    if (msi_mode != 1) hook_add (0x8d5014b4, h_emmc_init, 0, "emmc_init"); }
   hook_add (0x8c0a43d4, h_mount, 0, "yaffs_mount");
   hook_add (0x8c0a731c, h_root, 0, "yaffs_root");
   hook_add (0x8c0a2900, h_get_error, 0, "yaffs_get_error");

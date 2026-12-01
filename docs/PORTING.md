@@ -86,6 +86,8 @@ Checked on Windows 11, x86-64 (a Ryzen 9 9950X3D), clang 19.1.5, Python 3.13, No
 
 Not compared with a Mac's run yet. A disk whose `.emmc.img` holds a tape recording is not served well yet: Python's copy of a folder writes a sparse file's holes out (a 2 GiB file with 1 MiB of data took 2 GiB as a copy here, Python 3.13), so each emulator's copy of such a disk would take the image's whole length, 14.5 GB for the recording above. The server needs a copy that keeps the holes.
 
+**Not built on Windows yet (2026-11-30):** the four sources that came after this port, `src/parity.c`, `src/wbuf.c`, `src/msi.c` and `src/msi_sync.c` (the options `--msi`, `--wbuf`, `--sec-book`, `--sec-nest` and the parity modes). They are in `win/build.ps1`'s list, since the others call into them. They use nothing the port has not met (`pread`, `pwrite`, `dirent`, `stat`), but nobody has compiled or run them there; `--self-test msi` opens `/dev/null` for its log. Build, run `--self-test parity`, `msi` and `wbuf`, and change this paragraph.
+
 ## Scripts and tools
 
 | File | What is Mac-specific | What a port needs |

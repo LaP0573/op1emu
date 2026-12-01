@@ -136,6 +136,45 @@ It changes how threads interleave, so outputs differ from a run without it: that
 cd . && ./run.sh 300 --timing unit --frames 100 --input input/play.txt
 ```
 
+## The eMMC at register level, the write buffers, the event controller by the book (off unless asked for)
+
+Three models of what the silicon does and the emulator's default does not. Each is off unless its option is given: without them a run is the earlier build's, byte for byte (the suite, the checkpoint streams and a soak with the owner's packs; `research/emulator.md`, "The eMMC host, the write buffers and the event controller"). They are for batch runs: the live view, the door's file writes from the host side and `--json-keys` assume the host folder and know nothing of `--msi`.
+
+| Option | What it does |
+| --- | --- |
+| `--msi raw` | The eMMC host's registers (MSI0) and a card are modelled, and TE's own driver runs: the card's start, every read and write of the tapes' raw partitions, with the eMMC's interrupt (system source 72). yaffs stays the host folder. |
+| `--msi yaffs` | TE's own yaffs runs too, on the card: no file hook is left. Needs `--rom FILE` (yaffs calls a boot ROM function the stand-ins lack) and a card that holds the files: the first run lays the host folder onto the card with the firmware's own yaffs calls, a later run moves only what changed in the folder. |
+| `--msi-sync-only` | With `--msi yaffs`: lay the folder's changed files onto the card, unmount (the card then holds yaffs's checkpoint, as after a clean power-off) and stop. Do it once, then run on clones of that disk. |
+| `--msi-erased 00\|ff`, `--msi-log N` | What an erased sector reads as (00, the only value TE's yaffs works with); log the first N commands. |
+| `MSI_P="name=value,..."` | The card's times: `nac_us`, `rd_ns_b`, `wr_ns_b`, `wr_busy_us`, `switch_us`, `flush_us`, `erase_us`, `ocr_ms`, `clk_hz`. `emu.log` lists them and says which are guesses. |
+| `--sec-book` | The system event controller, the trigger unit, the watchdog, the reset unit and the chip's id word by ADI's hardware reference (`src/sec2.c`), one source at a time. `--sec-nest` and `--msi` turn it on. |
+| `--sec-nest` | The same, and system interrupts nest as the book says and the unit does: a pending source of higher priority is handed to the core while another's handler runs. |
+| `--wbuf`, `--wbuf-observe` | A model of the store and fill buffers between the core and memory (with `--timing unit` or `cpu`): stores wait and drain at the timing model's costs, a full buffer and SSYNC cost their wait; `--wbuf-observe` only counts. `emu.log` gets the counts: stores pending at each interrupt's entry, at the scheduler's restore, at every sync. |
+| `--wbuf-p NAME=VALUE`, `--wbuf-stall COND` | A parameter of that model; the experiment switch (a guess: the books describe no hang). |
+| `--seconds S` | Stop after S seconds of the unit's time. |
+
+What is from the books, from the unit and guessed is in `research/emulator.md` and at the top of `src/msi.c`, `src/wbuf.c` and `src/sec2.c`. The guesses that matter: a write's time on the card (80 ns a byte and 300 us busy), the card's identity, both buffer depths (8 and 2), SSYNC's acknowledgement (8 cycles).
+
+Files the firmware writes on the card stay on the card (`DISK/.emmc.img`): they are not copied back to the host folder. The firmware's log lines still reach `out/stdout.txt`.
+
+```bash
+cd . && ./op1emu --self-test msi
+```
+
+```bash
+cd . && ./op1emu --self-test wbuf
+```
+
+```bash
+cd . && ./op1emu --self-test parity
+```
+
+25, 29 and 76 planted cases (the last also covers the parity modes below).
+
+### The parity modes (off unless asked for)
+
+Checks and test inputs for what silicon does (`src/parity.c`; open-field `research/reports/2026-11-28/emulator-parity.md`): `--hazards` (ADI's anomalies 19000010/45/47/54/58, the ABI between pack code and the firmware, circular addressing by the book), `--anomaly-sti`, `--irq-jitter N`, `--cache-model`, `--l1-parity`, `--ram-garbage`, `--freeze-stop S` (15 or more with `--timing unit`), `--fatal-stop`, and the test inputs `--inject-nmi`, `--inject-exc`, `--late-irq`, `--poke-audio`, `--mem-out`.
+
 ## USB MIDI: talk to the emulated unit as to the real one
 
 Off unless asked for. With it, open-field's door (the install page's protocol), our scripts and zprobe reach the emulated unit over its own USB MIDI, the firmware's real path from TE's USB driver up (`src/usbmidi.c`; `research/emulator.md`, "USB MIDI"). The real unit may be plugged into this Mac: nothing here ever opens its port, and the emulator's never has "op-1" in its name.
@@ -184,6 +223,10 @@ node ./tools/usbmidi_probe.mjs /tmp/op1emu-usbmidi.sock shot /tmp/emu-shot.png
 | `tools/capture_diff.py` | A capture of the unit's memory against a `--dump-at` dump: L1, scratch, L2 byte by byte, DDR page by page, classified |
 | `src/usbmidi.c`, `tools/usbmidi_door.mjs`, `tools/usbmidi_probe.mjs` | The USB MIDI link (`--usb-midi-socket`, `--usb-midi-port`): TE's USB MIDI events answered and raised as the unit's USB interrupt does; the door's and zprobe's clients over its socket |
 | `src/timing.c`, `src/timing_cpu.c`, `src/timing_rom.h` | `--timing unit`: the devices' waits (eMMC, yaffs, CMD6, I2C, the TE pulse) and the Blackfin+ cycle model (predictor, pointer latencies, caches, memory); the boot ROM functions' measured cycles |
+| `src/msi.c`, `src/msi_sync.c` | `--msi raw\|yaffs`: the eMMC host (MSI0) at register level and a card, TE's own driver and yaffs on it; the host folder laid onto the card by the firmware's own yaffs calls (`--self-test msi`) |
+| `src/wbuf.c` | `--wbuf`: the store and fill buffers between the core and memory, counted at every interrupt, restore and sync (`--self-test wbuf`) |
+| `src/sec2.c` | `--sec-book`, `--sec-nest`: the event controller, the trigger unit, the watchdog, the reset unit and the id word by ADI's hardware reference (included by `src/devices.c`, which keeps the earlier controller for every other run) |
+| `src/parity.c` | The parity modes (`--hazards`, `--irq-jitter`, `--l1-parity` and the rest; `--self-test parity`) |
 | `src/live.c` | `--live SOCKET`: frames, sound and status out, keys in, paced to the wall clock; the booted emulator forks a session per connection |
 | `live.sh`, `tools/live_server.py` | The live view: the page and its WebSocket at http://localhost:8020/ |
 | `web/` | The page: `index.html`, `app.js`, `style.css`, the device drawing (`make_device.py` writes `device.svg`), `keymap.json` (key numbers), `plain.html` (a plain fallback) |

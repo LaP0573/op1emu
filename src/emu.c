@@ -60,6 +60,7 @@ void mem_init (void)
   ram_pages = calloc (1 << 17, sizeof (u32));
   for (unsigned i = 0; i < NREGIONS; i++) {
     regions[i].mem = calloc (1, regions[i].size);
+    { void pa_garbage (u8 *, u32, const char *); pa_garbage (regions[i].mem, regions[i].size, regions[i].name); }
     for (u32 off = 0; off < regions[i].size; off += 4096) {
       emu_page[(regions[i].base + off) >> 12] = emu_page_raw[(regions[i].base + off) >> 12] = regions[i].mem + off;
       ram_pages[n_ram_pages++] = (regions[i].base + off) >> 12;
@@ -96,9 +97,11 @@ static void raw_write_split (uint32_t a, int size, uint32_t v);
 u32 mem_read32 (u32 a) { u8 *p = host_page_r (a >> 12); if (p && (a & 0xfff) <= 0xffc) return *(u32 *) (p + (a & 0xfff)); return raw_read_split (a, 4); }
 u16 mem_read16 (u32 a) { u8 *p = host_page_r (a >> 12); if (p && (a & 0xfff) <= 0xffe) return *(u16 *) (p + (a & 0xfff)); return raw_read_split (a, 2); }
 u8 mem_read8 (u32 a) { u8 *p = host_page_r (a >> 12); return p ? p[a & 0xfff] : raw_read_split (a, 1); }
+extern int pa_l1par;
 static inline void host_write (u32 a, int size, u32 v)
 {
   u8 *p = host_page_w (a >> 12);
+  if (__builtin_expect (pa_l1par, 0) && a - 0x11800000u < 0x400000u) { void pa_l1_mark (u32, u32); pa_l1_mark (a, size); }
   emu_code_write (a);
   if (__builtin_expect (a - emu_watch_lo < emu_watch_hi - emu_watch_lo, 0)) emu_watch_hit (a, size, v);
   if (p && (a & 0xfff) <= (u32) (0x1000 - size)) { memcpy (p + (a & 0xfff), &v, size); return; }
@@ -132,6 +135,8 @@ void mem_write_buf (u32 a, const void *buf, u32 n)
 void emu_code_write_range (u32 a, u32 n)
 {
   if (!n) return;
+  if (__builtin_expect (pa_l1par, 0) && a - 0x11800000u < 0x400000u) { void pa_l1_mark (u32, u32); pa_l1_mark (a, n); }
+  { void pa_code_write_range (u32, u32, const char *); extern int pa_hazards; if (__builtin_expect (pa_hazards, 0)) pa_code_write_range (a, n, "a ROM copy or a hook, called from this address"); }
   for (u32 pg = a >> 12; pg <= (a + n - 1) >> 12 && pg < (1u << 20); pg++) if (emu_code_page[pg]) emu_code_gen[pg]++;
 }
 
@@ -157,8 +162,11 @@ static void raw_write_split (uint32_t a, int size, uint32_t v)
 static void cplb_check_data (u32 a, int size, int write);
 extern int tm_cpu;
 void tm_data (u32 a, int size, int write);
+extern int pa_l1par; void pa_l1_access (u32 a, int size, int write);
 uint32_t bus_read_split (uint32_t a, int size)
 {
+  if (__builtin_expect ((a >> 16) == 0x11a0, 0)) emu_l1code_data_read (a);
+  if (__builtin_expect (pa_l1par, 0) && a - 0x11800000u < 0x400000u) pa_l1_access (a, size, 0);
   if (__builtin_expect (tm_cpu, 0)) {
     /* emulator-timing: the access's cycles (the core's tables send every access outside L1 here). One inside a
        page the CPLBs let through at once: read as the core's fast path would have */
@@ -176,6 +184,7 @@ uint32_t bus_read_split (uint32_t a, int size)
 }
 void bus_write_split (uint32_t a, int size, uint32_t v)
 {
+  if (__builtin_expect (pa_l1par, 0) && a - 0x11800000u < 0x400000u) pa_l1_access (a, size, 1);
   if (__builtin_expect (tm_cpu, 0)) {
     u8 *p = chk_w[a >> 12];
     tm_data (a, size, 1);
@@ -201,6 +210,13 @@ void emu_watch_hit (uint32_t a, int size, uint32_t v)
 
 static u32 load_ldr (const char *path)
 {
+  { /* the watchdog job's copy: after a system reset main memory is what it was (MODEL), then the image is laid down */
+    extern int emu_restarted; char kf[700];
+    snprintf (kf, sizeof kf, "%s/ddr-kept.bin", emu_out_dir);
+    FILE *k = emu_restarted > 0 ? fopen (kf, "rb") : 0;
+    u8 *m = mem_ptr (0x80000000);
+    if (k && m) { size_t got = fread (m, 1, 0x10000000, k); fclose (k); remove (kf); fprintf (stderr, "reset: main memory as before the reset (%zu bytes read back), then the image\n", got); }
+  }
   FILE *f = fopen (path, "rb");
   if (!f) { perror (path); exit (1); }
   fseek (f, 0, SEEK_END);
@@ -222,6 +238,7 @@ static u32 load_ldr (const char *path)
     int fill = code & 0x100, first = code & 0x4000, final = code & 0x8000, ignore = code & 0x1000;
     if (first) entry = target;
     if (!ignore && count) {
+      { void pa_l1_mark (u32, u32); if (pa_l1par && target - 0x11800000u < 0x400000u) pa_l1_mark (target, count); }
       if (fill) {
         for (u32 i = 0; i < count; i += 4) {
           u8 *p = mem_ptr (target + i);
@@ -229,6 +246,7 @@ static u32 load_ldr (const char *path)
           memcpy (p, &arg, 4);
         }
       } else {
+        { void pa_image_range (u32, u32); pa_image_range (target, count); }
         for (u32 i = 0; i < count; i++) {
           u8 *p = mem_ptr (target + i);
           if (!p) { fprintf (stderr, "record outside RAM at %08x\n", target + i); exit (1); }
@@ -249,6 +267,14 @@ static u32 load_ldr (const char *path)
   return entry;
 }
 
+void emu_l1code_data_read (uint32_t a)
+{
+  static int on = -1; static unsigned long said;
+  if (on < 0) on = getenv ("L1CODE_FAULT") != 0;
+  if (mmr_store_get (0x1fc00004) & 0x10000) return;
+  if (said++ < 20) LOG ("l1code: a data read of L1 code at %08x from pc %08x with bit 16 of the data memory control off%s\n", a, PCREG, on ? ": a fault" : " (the chip faults here; L1CODE_FAULT makes the emulator do so)");
+  if (on) cec_exception (cpu, VEC_CPLB_VL);
+}
 static void cplb_check_fetch (u32 a);
 uint16_t emu_ifetch_fault (uint32_t a)
 {
@@ -305,6 +331,7 @@ static void cec_raise (int ivg)
     if (ivg == IVG_EMU || ivg == IVG_RST) goto process_int;
     if (curr_ivg <= ivg) {
       SET_EXCAUSE (VEC_UNCOV);
+      { void sec_core_event (int); sec_core_event (6); }   /* fidelity-sec: the SEC's source 6 */
       emu_stop ("double fault at %08x (exception 0x%x while at IVG%d, RETX %08x)", PCREG, EXCAUSE, curr_ivg, RETXREG);
       longjmp (step_jb, 2);
     }
@@ -328,6 +355,8 @@ static void cec_raise (int ivg)
     case IVG_IRPTEN: emu_stop ("raise 4"); break;
     default: RETIREG = oldpc | (ivg == curr_ivg ? 1 : 0); break;
     }
+    { void pa_irq_entry (int, u32); extern int pa_hazards, pa_sec_nest; if (__builtin_expect (pa_hazards | pa_sec_nest, 0)) pa_irq_entry (ivg, oldpc); }
+    { extern int wb_on; void wb_irq_entry (int, u32); if (__builtin_expect (wb_on, 0)) wb_irq_entry (ivg, oldpc); }   /* wbuf (src/wbuf.c) */
     if ((cec.evt_override & 0xff80) & (1 << ivg)) PCREG = cec.evt[1];
     else PCREG = cec.evt[ivg];
     BFIN_CPU_STATE.did_jump = true;
@@ -478,7 +507,7 @@ void cec_mmr_write (u32 addr, u32 v)
   case 0x08: break;                                       /* IPEND is read only */
   case 0x0c: cec.ilat &= ~(v & ~IVG_UNMASKABLE_B); break;  /* write 1 to clear */
   case 0x10: cec.iprio = v; break;
-  case 0x18: break;                                       /* CEC_SID: the handler writes it back */
+  case 0x18: { void sec_ack (void); sec_ack (); } break;   /* fidelity-sec: always the acknowledge */ //   /* CEC_SID: the handler writes it back (--sec-nest: the SEC may then hand on the next) */
   default: LOG ("cec: write of unknown %08x = %08x\n", addr, v);
   }
 }
@@ -687,9 +716,11 @@ void mmr_add (u32 lo, u32 hi, mmr_rd rd, mmr_wr wr, const char *name)
 }
 
 int mmr_log_all;
+void pa_sys_read (u32 addr, int size); extern int pa_hazards; void pa_bp_clear (void);
 u32 mmr_read (u32 addr, int size)
 {
   u32 v;
+  if (__builtin_expect (pa_hazards, 0)) pa_sys_read (addr, size);
   /* core MMRs */
   if ((addr & 0xfff00000) == 0x1fc00000) {
     if (addr >= 0x1fc02000 && addr < 0x1fc02040) return cec.evt[(addr - 0x1fc02000) >> 2];
@@ -720,8 +751,10 @@ u32 mmr_read (u32 addr, int size)
   return v;
 }
 
+/* fidelity-sec: the watchdog, the fault road and the soft reset by RCU0_CTL ("the watchdog job's copy") are in src/sec2.c */
 void mmr_write (u32 addr, int size, u32 v)
 {
+  if (__builtin_expect (pa_hazards, 0) && addr == 0x1fc0a000 && (v & 1) && emu_insns > 100) pa_bp_clear ();
   if ((addr & 0xfff00000) == 0x1fc00000) {
     if (addr >= 0x1fc02000 && addr < 0x1fc02040) { cec.evt[(addr - 0x1fc02000) >> 2] = v; return; }
     if (addr >= 0x1fc02100 && addr < 0x1fc02120) { cec_mmr_write (addr, v); return; }
@@ -741,6 +774,7 @@ void mmr_write (u32 addr, int size, u32 v)
   else if (size == 1) v = (c->value & 0xffffff00) | (v & 0xff);
   u32 old = c->value;
   c->value = v;
+  { extern int pa_cache; void pa_dma_cfg (u32, u32); if (__builtin_expect (pa_cache, 0) && (addr & 0xff) == 0x08 && (v & 1) && addr >= 0x20000000) pa_dma_cfg (addr - 8, v); }
   if (old != v && cplb_is_reg (addr)) cplb_changed ();
   if (!c->seen_w || mmr_log_all) {
     c->seen_w = 1;
@@ -773,6 +807,18 @@ void mmr_write (u32 addr, int size, u32 v)
  * which raises the exception. --no-cplb keeps the CPLBs unchecked (as before 2026-11-24).
  */
 int emu_cplb = 1;
+/* the watchdog job's copy: with L1CODE_FAULT, data reads of L1 code take the bus's slow path, where they are checked */
+static void l1x_apply (void)
+{
+  static int on = -1;
+  if (on < 0) on = getenv ("L1CODE_FAULT") != 0;
+  if (!on) return;
+  static u8 **tab;
+  if (!tab) tab = malloc (sizeof (u8 *) << 20);
+  if (emu_page_r != tab) memcpy (tab, emu_page_r, sizeof (u8 *) << 20);
+  for (u32 pg = 0x11a00; pg < 0x11a10; pg++) tab[pg] = 0;
+  emu_page_r = tab; chk_r = tab;
+}
 static int cplb_d_on, cplb_i_on;
 static u8 **cplb_tab[6];         /* read user, read supervisor, write user, write supervisor, fetch user, fetch supervisor */
 static int cplb_alias[6];        /* (speed) a table that holds the same pages as an earlier one is used through it: one
@@ -822,6 +868,7 @@ void cplb_mode_sync (void)
     emu_page_r = emu_page_w = emu_page_x = emu_page;
     chk_r = chk_w = emu_page;
     if (tm_cpu && tm_page) emu_page_r = emu_page_w = tm_page;
+    l1x_apply ();
     return;
   }
   int user = cec_is_user_mode (cpu);
@@ -829,6 +876,7 @@ void cplb_mode_sync (void)
   emu_page_w = cplb_d_on ? cplb_tab[cplb_alias[user ? 2 : 3]] : emu_page;
   emu_page_x = cplb_i_on ? cplb_tab[cplb_alias[user ? 4 : 5]] : emu_page;
   chk_r = emu_page_r; chk_w = emu_page_w;
+  l1x_apply ();
   if (tm_cpu) { static int said; if (!said++) LOG ("timing: the CPLBs differ by mode: the data side is not timed\n"); }
 }
 static void cplb_rebuild (void)
@@ -1268,6 +1316,7 @@ static inline void periodic (void)
 }
 
 extern int tm_cpu;
+void pa_step (u32 pc); extern int pa_sti_block;
 void tm_step_plain (u32 pc);
 void tm_data (u32 a, int size, int write);
 static void run (void)
@@ -1310,14 +1359,26 @@ static void run (void)
     }
     }
     if (__builtin_expect (tm_cpu, 0)) tm_step_plain (pc);   /* emulator-timing: the cycle model, before it runs */
+    if (__builtin_expect (pa_l1par, 0)) { void pa_l1_step (u32); pa_l1_step (pc); }
+    if (__builtin_expect (pa_hazards, 0)) pa_step (pc);     /* emulator-parity: the checker */
     step_once ();
     emu_time += CYCLE_DELAY;
     emu_insns++;
     if (__builtin_expect (emu_time >= event_next, 0)) events_run ();
-    if (__builtin_expect (cec_pending, 0)) cec_check ();
+    if (__builtin_expect (pa_sti_block, 0)) pa_sti_block--;   /* 19000010 as the silicon: no interrupt gets in here */
+    else if (__builtin_expect (cec_pending, 0)) cec_check ();
     if (__builtin_expect (debug, 0) && ckpt_tf && emu_insns > ckpt_tfrom && emu_insns <= ckpt_tto) ckpt_trace_one ();
     if (__builtin_expect ((emu_insns & 0xffff) == 0, 0)) periodic ();
   }
+}
+
+/* emulator-parity's self-test: run from the present PC until it reaches pc (1), or a stop (0) */
+int emu_run_until (u32 pc)
+{
+  break_pc = pc; stop_flag = 0; max_insns = emu_insns + 200000;
+  run ();
+  int ok = PCREG == pc; stop_flag = 0; break_pc = 0xffffffff;
+  return ok;
 }
 
 /* call a function and run it until it returns to ret (src/selftest.c's comparison of the ROM's code with rom.c's):
@@ -1413,10 +1474,19 @@ static int exec_test (int argc, char **argv)
   return 0;
 }
 
+static double emu_seconds; static void emu_seconds_stop (void *a) { emu_stop ("the time limit (--seconds)"); }
+int pa_option (int argc, char **argv, int *i); void pa_init (void); void pa_report (void); void pa_step (u32 pc);
+void pa_sys_read (u32 addr, int size); void pa_irq_entry (int ivg, u32 oldpc); void pa_bp_clear (void);
+extern int pa_hazards, pa_sti_block;
+int wb_option (int argc, char **argv, int *i);   /* wbuf (src/wbuf.c) */
 int main (int argc, char **argv)
 {
+  if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "msi")) { extern int msi_selftest (void); return msi_selftest (); }   /* emulator-fidelity */
+  if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "wbuf")) { extern int wb_selftest (void); return wb_selftest (); }   /* wbuf */
   { extern int selftest_main (int, char **);
+    if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "parity")) { extern int pa_selftest (void); return pa_selftest (); }
     if (argc >= 3 && (!strcmp (argv[1], "--self-test") || !strcmp (argv[1], "--rom-compare") || !strcmp (argv[1], "--rom-call"))) return selftest_main (argc, argv); }
+  if (argc >= 3 && !strcmp (argv[1], "--self-test") && !strcmp (argv[2], "parity")) { extern int pa_selftest (void); return pa_selftest (); }
   if (argc >= 3 && !strcmp (argv[1], "--exec-test")) { mem_init (); emu_log = stderr; return exec_test (argc, argv); }
   if (argc == 3 && !strcmp (argv[1], "--decode-test")) {
     emu_log = stderr;
@@ -1486,6 +1556,11 @@ int main (int argc, char **argv)
     else if (!strcmp (argv[i], "--timing") && i + 1 < argc) { extern int tm_option (const char *); if (tm_option (argv[++i])) { fprintf (stderr, "--timing unit|dev|cpu|off\n"); return 2; } }
     else if (!strcmp (argv[i], "--tp") && i + 1 < argc) { extern int tm_param_set (const char *); if (tm_param_set (argv[++i])) { fprintf (stderr, "--tp NAME=VALUE: no such parameter (%s)\n", argv[i]); return 2; } }
     else if (!strcmp (argv[i], "--timing-log")) { extern int tm_log; tm_log = 1; }
+    else if (!strcmp (argv[i], "--seconds") && i + 1 < argc) emu_seconds = atof (argv[++i]);   /* emulator-fidelity: stop after this much of the unit's time */
+    else if (pa_option (argc, argv, &i)) ;
+    else if (wb_option (argc, argv, &i)) ;   /* wbuf (src/wbuf.c) */
+    else if (!strcmp (argv[i], "--sec-book")) { extern int sec_book; sec_book = 1; }   /* the event controller by the book (src/sec2.c), one source at a time */
+    else if (({ int msi_option (int, char **, int *); msi_option (argc, argv, &i); })) ;   /* emulator-fidelity: --msi */
     else if (argv[i][0] != '-') ldr = argv[i];
     else { fprintf (stderr, "unknown option %s\n", argv[i]); return 2; }
   }
@@ -1510,8 +1585,13 @@ int main (int argc, char **argv)
   cec.ipend = IVG_RST_B | IVG_IRPTEN_B;
   cec.imask = IVG_UNMASKABLE_B;
   SYSCFGREG = 0x30;
+  { extern int sec_book, pa_sec_nest, msi_mode; if (pa_sec_nest || msi_mode) sec_book = 1;   /* --sec-nest and --msi need the book's controller */
+    if (sec_book) SEQSTATREG = 0x80000; }   /* fidelity-sec: the unit reads 0x80000 at every point (bit 19, NSPECABT: sticky, set at a reset's entry when it broke off a register read) */
   devices_init ();
+  { void msi_init (void); msi_init (); }
+  if (emu_seconds > 0) event_at ((u64) (emu_seconds * CCLK_HZ), emu_seconds_stop, 0);   /* emulator-fidelity: the eMMC host at register level (--msi) */
   hle_init ();
+  pa_init ();
   { void tm_init (void); tm_init (); }       /* emulator-timing: nothing unless --timing */
   { extern void hle_frames (u32); for (int i = 1; i < argc; i++) if (!strcmp (argv[i], "--frames") && i + 1 < argc) hle_frames (atoi (argv[i + 1])); }
   { extern void hle_b2_debug (void); for (int i = 1; i < argc; i++) if (!strcmp (argv[i], "--b2")) hle_b2_debug (); }
@@ -1542,6 +1622,8 @@ int main (int argc, char **argv)
   }
   devices_report ();
   hle_report ();
+  { void wdg_kick_report (void); pa_report (); wdg_kick_report (); }   /* fidelity-sec: now in src/sec2.c */
+  { void msi_report (void); msi_report (); }
   { void tm_report (void); tm_report (); }
   { extern void hle_input_report (void); hle_input_report (); }
   profile_report ();

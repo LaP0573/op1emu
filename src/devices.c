@@ -11,83 +11,106 @@
 
 void mmr_add (u32 lo, u32 hi, u32 (*rd) (u32, int, int *), void (*wr) (u32, int, u32, int *), const char *name);
 
+/* Two models of the system event controller, chosen at the start (sec_book):
+   0, the default: the model below, the one the emulator has had since 2026-11-24, kept word for word, so a run with
+      none of the new options is the earlier build's byte for byte. One source at a time; the registers it does not
+      name (and the trigger unit, the watchdog, the reset unit, the id word) are plain stores.
+   1, with --sec-book, --sec-nest or --msi: src/sec2.c, included at the end of this file: the SEC, the TRU, the
+      watchdog, the reset unit and the id word written from ADI's hardware reference; sec_level is its level source. */
+int sec_book;
+extern int pa_sec_nest, pa_jitter;
+void sec_raise (int sid); void sec_level (int sid, int on); void sec2_init (void); void sec_report (void);
 /* ------------------------------------------------------------------ SEC: the system event controller at 0x20004000
  * The layout of ADI's SEC: GCTL +0, GSTAT +4, RAISE +8, END +0xc, the core interface CCTL0 +0x400 ..., and per
  * source n SCTL at +0x800 + 8n and SSTAT at +0x804 + 8n. The core sees one interrupt, IVG11, and reads the source's
  * number from CEC_SID (0x1fc02118); the firmware's IVG11 handler (0x11a09ef8) then writes the number into END. */
 #define SEC_N 256
-static struct { u32 gctl, cctl, sctl[SEC_N], pend[SEC_N], active; int busy; u64 raised[SEC_N]; } sec;
+static struct { u32 gctl, cctl, sctl[SEC_N], pend[SEC_N], active; int busy; u64 raised[SEC_N]; } sec1;
 
-static void sec_deliver (void)
+static void sec1_deliver (void)
 {
-  if (sec.busy) return;
-  if (!(sec.gctl & 1) || !(sec.cctl & 1)) return;
+  if (sec1.busy) return;
+  if (!(sec1.gctl & 1) || !(sec1.cctl & 1)) return;
   int best = -1, bestprio = 1 << 30;
   for (int n = 0; n < SEC_N; n++)
-    if (sec.pend[n] && (sec.sctl[n] & 1)) {
-      int prio = (sec.sctl[n] >> 8) & 0xff;
+    if (sec1.pend[n] && (sec1.sctl[n] & 1)) {
+      int prio = (sec1.sctl[n] >> 8) & 0xff;
       if (prio < bestprio) { best = n; bestprio = prio; }
     }
   if (best < 0) return;
-  sec.pend[best] = 0;
-  sec.busy = 1;
-  sec.active = best;
+  sec1.pend[best] = 0;
+  sec1.busy = 1;
+  sec1.active = best;
   cec.sid = best;
   cec_latch (cpu, IVG11);
 }
 
-void sec_raise (int sid)
+static void sec1_raise (int sid)
 {
   if (sid < 0 || sid >= SEC_N) return;
-  sec.raised[sid]++;
-  sec.pend[sid] = 1;
-  sec_deliver ();
+  sec1.raised[sid]++;
+  sec1.pend[sid] = 1;
+  sec1_deliver ();
 }
 
-static u32 sec_rd (u32 addr, int size, int *handled)
+static u32 sec1_rd (u32 addr, int size, int *handled)
 {
   u32 off = addr - 0x20004000;
-  if (off == 0x000) return sec.gctl;
-  if (off == 0x004) return sec.busy ? 0x0 : 0;
-  if (off == 0x400) return sec.cctl;
+  if (off == 0x000) return sec1.gctl;
+  if (off == 0x004) return sec1.busy ? 0x0 : 0;
+  if (off == 0x400) return sec1.cctl;
   if (off == 0x404) return 0;
-  if (off == 0x41c) return sec.active;
+  if (off == 0x41c) return sec1.active;
   if (off >= 0x800 && off < 0x800 + 8 * SEC_N) {
     int n = (off - 0x800) >> 3;
-    if (off & 4) return (sec.pend[n] ? 1 << 8 : 0) | (sec.busy && sec.active == n ? 1 << 9 : 0);
-    return sec.sctl[n];
+    if (off & 4) return (sec1.pend[n] ? 1 << 8 : 0) | (sec1.busy && sec1.active == n ? 1 << 9 : 0);
+    return sec1.sctl[n];
   }
   *handled = 0;
   return 0;
 }
 
-static void sec_wr (u32 addr, int size, u32 v, int *handled)
+static void sec1_wr (u32 addr, int size, u32 v, int *handled)
 {
   u32 off = addr - 0x20004000;
-  if (off == 0x000) { sec.gctl = v; sec_deliver (); return; }
+  if (off == 0x000) { sec1.gctl = v; sec1_deliver (); return; }
   if (off == 0x008) {
     static int nlog;
     if (nlog++ < 20) LOG ("sec: RAISE %u by the firmware at pc %08x\n", v & 0xff, PCREG);
-    sec_raise (v & 0xff);
+    sec1_raise (v & 0xff);
     return;
   }
   if (off == 0x00c) {
-    if (sec.busy && (v & 0xff) == sec.active) sec.busy = 0;
-    else if (sec.busy) LOG ("sec: END %u while %u active\n", v, sec.active);
-    sec.busy = 0;
-    sec_deliver ();
+    if (sec1.busy && (v & 0xff) == sec1.active) sec1.busy = 0;
+    else if (sec1.busy) LOG ("sec: END %u while %u active\n", v, sec1.active);
+    sec1.busy = 0;
+    sec1_deliver ();
     return;
   }
-  if (off == 0x400) { sec.cctl = v; sec_deliver (); return; }
+  if (off == 0x400) { sec1.cctl = v; sec1_deliver (); return; }
   if (off >= 0x800 && off < 0x800 + 8 * SEC_N) {
     int n = (off - 0x800) >> 3;
-    if (off & 4) { if (v & (1 << 8)) sec.pend[n] = 0; return; }
-    if ((v & 1) != (sec.sctl[n] & 1)) LOG ("sec: source %d %s (sctl %08x) pc %08x\n", n, v & 1 ? "enabled" : "disabled", v, PCREG);
-    sec.sctl[n] = v;
-    sec_deliver ();
+    if (off & 4) { if (v & (1 << 8)) sec1.pend[n] = 0; return; }
+    if ((v & 1) != (sec1.sctl[n] & 1)) LOG ("sec: source %d %s (sctl %08x) pc %08x\n", n, v & 1 ? "enabled" : "disabled", v, PCREG);
+    sec1.sctl[n] = v;
+    sec1_deliver ();
     return;
   }
   *handled = 0;
+}
+static void sec1_report (void)
+{
+  for (int n = 0; n < SEC_N; n++)
+    if (sec1.raised[n] || (sec1.sctl[n] & 1))
+      LOG ("sec: source %d sctl %08x raised %llu times, handler %08x arg %08x\n", n, sec1.sctl[n],
+           (unsigned long long) sec1.raised[n], mem_read32 (0x11905d48 + 8 * mem_read8 (0x1190623c + n)),
+           mem_read32 (0x11905d4c + 8 * mem_read8 (0x1190623c + n)));
+  for (int n = 0; n < SEC_N; n++)
+    if (sec1.sctl[n] & 1) {
+      u32 arg = mem_read32 (0x11905d4c + 8 * mem_read8 (0x1190623c + n));
+      if (arg) LOG ("sec: source %d's wrapper words: %08x %08x %08x %08x\n", n, mem_read32 (arg), mem_read32 (arg + 4),
+                    mem_read32 (arg + 8), mem_read32 (arg + 12));
+    }
 }
 
 /* ------------------------------------------------------------------ CGU0, the clock generation unit at 0x20002000
@@ -116,7 +139,8 @@ static void cgu_wr (u32 addr, int size, u32 v, int *handled)
  * The display's TE line: the firmware registers 0x8c0ddca4 for pin mask 0x80 (0x8c0de3ce), which hands the
  * display thread its next frame (0x8c0b1998 gives its semaphore). Here bit 7 is pulsed 60 times a second. */
 static struct { u32 msk, latch, assign, edge, inv; int ev; u64 pulses; } pint2 = { .ev = -1 };
-static void pint2_check (void) { if (pint2.latch & pint2.msk) sec_raise (22); }
+/* fidelity-sec: with --sec-nest the block's request is a level line for the SEC (source 22 is level sensitive) */
+static void pint2_check (void) { if (pa_sec_nest) sec_level (22, (pint2.latch & pint2.msk) != 0); else if (pint2.latch & pint2.msk) sec_raise (22); }
 static u32 pint_rd (u32 addr, int size, int *handled)
 {
   switch (addr & 0xff) {
@@ -134,8 +158,8 @@ static void pint_wr (u32 addr, int size, u32 v, int *handled)
 {
   switch (addr & 0xff) {
   case 0x00: pint2.msk |= v; LOG ("pint2: mask %08x (set %08x) pc %08x\n", pint2.msk, v, PCREG); pint2_check (); return;
-  case 0x04: pint2.msk &= ~v; return;
-  case 0x08: case 0x24: pint2.latch &= ~v; return;
+  case 0x04: pint2.msk &= ~v; if (pa_sec_nest) pint2_check (); return;                /* fidelity-sec */
+  case 0x08: case 0x24: pint2.latch &= ~v; if (pa_sec_nest) pint2_check (); return;   /* fidelity-sec */
   case 0x0c: pint2.assign = v; return;
   case 0x10: pint2.edge |= v; return;
   case 0x14: pint2.edge &= ~v; return;
@@ -161,7 +185,7 @@ static void te_pulse (void *arg)
     pint2.latch |= 0x80;
     pint2_check ();
   }
-  event_at (emu_time + te_period (), te_pulse, 0);
+  { u64 pa_jit_te (u64); event_at (emu_time + (pa_jitter ? pa_jit_te (te_period ()) : te_period ()), te_pulse, 0); }
 }
 
 /* ------------------------------------------------------------------ CRC0/CRC1 in fill mode, with their DMA
@@ -189,6 +213,7 @@ static void crc_fill (int k)
   for (u32 y = 0; y < ycnt; y++)
     for (u32 x = 0; x < xcnt; x++) {
       for (u32 i = 0; i < msize; i += 4) if (mem_ptr (addr + i)) mem_write32 (addr + i, fill);
+      { extern int pa_cache; void tm_dma (u32, u32, int, const char *); if (pa_cache && mem_ptr (addr)) tm_dma (addr, msize, 1, k ? "CRC1's fill DMA" : "CRC0's fill DMA (the frame clear)"); }
       addr += (x + 1 < xcnt || !twod) ? xmod : ymod;
     }
   if (fills[k]++ < 3) LOG ("crc%d: filled from %08x, %u x %u x %u bytes with %08x\n", k, d[1], ycnt, xcnt, msize, fill);
@@ -387,13 +412,21 @@ static void sport_block (void *arg)
   sport_blocks++;
   if (li_l) line_in_block ();
   sdma_regs[1][0x30 >> 2] |= 1;                           /* the send DMA: done */
+  { extern int pa_l1par; void pa_l1_sport (u32 txd, u32 rxd); if (pa_l1par) pa_l1_sport (sdma_regs[1][0x24 >> 2], sdma_regs[0][0x24 >> 2] ? sdma_regs[0][0x24 >> 2] : sdma_regs[0][0]); }
+  { extern int pa_cache; void pa_sport_dma (u32 txd, u32 rxd); if (pa_cache) pa_sport_dma (sdma_regs[1][0x24 >> 2], sdma_regs[0][0x24 >> 2] ? sdma_regs[0][0x24 >> 2] : sdma_regs[0][0]); }
   if (sport_raw) sport_dump ();
   if (sport_out) sport_out (sdma_regs[1][2], sdma_regs[1][0x24 >> 2]);
   /* on to the next descriptor of the list */
   { u32 d = sdma_regs[1][0x24 >> 2]; if (mem_ptr (d)) sdma_regs[1][0x24 >> 2] = mem_read32 (d); }
   sec_raise (emu_sport_sid);
   /* 64 frames at 44.1 kHz in core cycles, exact over time: 64 * 400 MHz / 44100 per block */
-  sport_ev = event_at (sport_t0 + (sport_n + 1) * (64ull * CCLK_HZ) / 44100, sport_block, 0);
+  { u64 pa_jit_sport (u64, u64); void pa_block (u64); pa_block (sport_blocks);
+    u64 when = pa_jitter ? pa_jit_sport (sport_t0, sport_n + 1) : sport_t0 + (sport_n + 1) * (64ull * CCLK_HZ) / 44100;
+    { extern u64 pa_late_at, pa_late_us; extern int pa_late_n;   /* --late-irq MS[,US[,N]]: SPORT0's block held back, N times */
+      if (pa_late_n > 0 && emu_time >= pa_late_at && (pa_late_n == 1 || sport_blocks % 137 == 0)) { pa_late_n--; when += pa_late_us * (CCLK_HZ / 1000000); sport_t0 += pa_late_us * (CCLK_HZ / 1000000);
+        LOG ("parity: SPORT0's next block held back by %llu us at %.3f s (--late-irq); the log verbosity word [0x11802ff4] is %u\n", (unsigned long long) pa_late_us, (double) emu_time / CCLK_HZ, mem_read32 (0x11802ff4)); } }
+    if (when <= emu_time) when = emu_time + 1;
+    sport_ev = event_at (when, sport_block, 0); }
 }
 static void sport_check (void)
 {
@@ -511,7 +544,7 @@ static void rtc_wr (u32 addr, int size, u32 v, int *handled)
 void devices_init (void)
 {
   mmr_add (0x200d1280, 0x200d1284, rtc_rd, rtc_wr, "RTC0 clock");
-  mmr_add (0x20004000, 0x20005000, sec_rd, sec_wr, "SEC");
+  if (sec_book) sec2_init (); else mmr_add (0x20004000, 0x20005000, sec1_rd, sec1_wr, "SEC");
   cgu_regs[0] = 32 << 8;
   cgu_regs[3] = 2 | (2 << 5) | (4 << 8) | (2 << 13) | (2 << 16);
   mmr_add (0x20002000, 0x20002080, cgu_rd, cgu_wr, "CGU0");
@@ -533,15 +566,29 @@ void devices_report (void)
   LOG ("pint2: %llu display TE pulses, mask %08x\n", (unsigned long long) pint2.pulses, pint2.msk);
   LOG ("crc: %llu fills by CRC0, %llu by CRC1\n", (unsigned long long) fills[0], (unsigned long long) fills[1]);
   LOG ("sport: %llu blocks of 64 frames\n", (unsigned long long) sport_blocks);
-  for (int n = 0; n < SEC_N; n++)
-    if (sec.raised[n] || (sec.sctl[n] & 1))
-      LOG ("sec: source %d sctl %08x raised %llu times, handler %08x arg %08x\n", n, sec.sctl[n],
-           (unsigned long long) sec.raised[n], mem_read32 (0x11905d48 + 8 * mem_read8 (0x1190623c + n)),
-           mem_read32 (0x11905d4c + 8 * mem_read8 (0x1190623c + n)));
-  for (int n = 0; n < SEC_N; n++)
-    if (sec.sctl[n] & 1) {
-      u32 arg = mem_read32 (0x11905d4c + 8 * mem_read8 (0x1190623c + n));
-      if (arg) LOG ("sec: source %d's wrapper words: %08x %08x %08x %08x\n", n, mem_read32 (arg), mem_read32 (arg + 4),
-                    mem_read32 (arg + 8), mem_read32 (arg + 12));
-    }
+  sec_report ();   /* fidelity-sec */
 }
+
+/* src/sec2.c under names of its own; the names the rest of the emulator calls choose the model */
+#define sec_raise sec2_raise
+#define sec_level sec2_level
+#define sec_ack sec2_ack
+#define sec_poll sec2_poll
+#define sec_core_event sec2_core_event
+#define sec_report sec2_report
+#define wdg_kick_report wdg2_kick_report
+#include "sec2.c"   /* fidelity-sec: one more file of this unit, so the Makefile stays as it is */
+#undef sec_raise
+#undef sec_level
+#undef sec_ack
+#undef sec_poll
+#undef sec_core_event
+#undef sec_report
+#undef wdg_kick_report
+void sec_raise (int sid) { if (sec_book) sec2_raise (sid); else sec1_raise (sid); }
+void sec_level (int sid, int on) { if (sec_book) sec2_level (sid, on); else if (on) sec1_raise (sid); }
+void sec_ack (void) { if (sec_book) sec2_ack (); }
+void sec_poll (void) { if (sec_book) sec2_poll (); }
+void sec_core_event (int sid) { if (sec_book) sec2_core_event (sid); }
+void sec_report (void) { if (sec_book) sec2_report (); else sec1_report (); }
+void wdg_kick_report (void) { if (sec_book) wdg2_kick_report (); }

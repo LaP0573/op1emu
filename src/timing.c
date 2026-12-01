@@ -189,10 +189,17 @@ void tm_block (u64 cycles, const char *what)
 static u64 emmc_free;             /* when the eMMC finishes what it was given */
 static u64 emmc_busy_cycles, emmc_requests;
 /* a request of `service` cycles on the eMMC, made now: the caller waits for the requests before it and for its own */
+/* wbuf (src/wbuf.c), a STAND-IN: this tree's eMMC is a model of times only (no IDMAC, no source 72), so its busy time
+   is given to --wbuf as the window in which the IDMAC would be moving data. A register-level eMMC host calls
+   wb_note_event itself and this goes */
+extern int wb_on, wb_standin; void wb_note_event (const char *what);
+static void wb_emmc_start (void *a) { wb_note_event ("emmc busy start (stand-in for the IDMAC)"); }
+static void wb_emmc_end (void *a) { wb_note_event ("emmc busy end (stand-in for the IDMAC)"); }
 void tm_emmc (u64 service, const char *what)
 {
   u64 start = emu_time > emmc_free ? emu_time : emmc_free;
   emmc_free = start + service;
+  if (__builtin_expect (wb_on, 0) && wb_standin) { event_at (start, wb_emmc_start, 0); event_at (emmc_free, wb_emmc_end, 0); }   /* wbuf */
   emmc_busy_cycles += service;
   emmc_requests++;
   tm_block (emmc_free - emu_time, what);
@@ -285,4 +292,5 @@ void tm_report (void)
     if (yf_count[k]) LOG ("timing: yaffs %-16s %8llu calls, %10.3f ms\n", yn[k], (unsigned long long) yf_count[k],
                           (double) yf_cycles[k] / (CCLK_HZ / 1000));
   if (tm_cpu) tm_cpu_report ();
+  { void wb_report (void); wb_report (); }   /* wbuf (src/wbuf.c) */
 }

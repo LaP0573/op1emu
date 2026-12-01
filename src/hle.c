@@ -94,6 +94,7 @@ static int hook_log (u32 pc, void *arg)
   else
     snprintf (line_out, sizeof line_out, "%4llu.%03llu.%03llu: %c %s[%u]: %s\n", us / 1000000, (us / 1000) % 1000, us % 1000,
               letter, tag, line, text);
+  { extern u64 pa_last_log; pa_last_log = emu_time; }
   fputs (line_out, stdout);
   if (boot_log) { fputs (line_out, boot_log); fflush (boot_log); }
   extern int emu_live;

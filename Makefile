@@ -4,8 +4,8 @@
 # emulator computes: the boot log, frames and shots of a run are byte for byte the same (research/emulator.md).
 CC = clang
 CFLAGS = -O3 -mcpu=apple-m1 -flto -g -w -I core -I src
-SRC = src/emu.c src/devices.c src/hle.c src/rom.c src/hle_fs.c src/hle_dev.c src/hle_input.c src/live.c src/selftest.c src/usbmidi.c src/timing.c src/timing_cpu.c core/bfin-sim.c
-HDR = src/emu.h core/bfin-sim.h core/sim-main.h core/emu_bus.h src/timing_rom.h
+SRC = src/emu.c src/devices.c src/hle.c src/rom.c src/hle_fs.c src/hle_dev.c src/hle_input.c src/live.c src/selftest.c src/usbmidi.c src/timing.c src/timing_cpu.c src/parity.c src/wbuf.c src/msi.c src/msi_sync.c core/bfin-sim.c
+HDR = src/emu.h core/bfin-sim.h core/sim-main.h core/emu_bus.h src/timing_rom.h src/sec2.c
 PROF = pgo/op1emu.profdata
 PGOFLAGS = $(if $(wildcard $(PROF)),-fprofile-instr-use=$(PROF) -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled,)
 # emulator-perf: the block engine (included by core/bfin-sim.c; core/bfin-fast-gen.c is made by tools/gen_fast.py)
