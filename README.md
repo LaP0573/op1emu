@@ -148,6 +148,8 @@ Self-tests, which need no firmware: `./op1emu --self-test mult`, `slots`, `cplb`
 
 `run.sh` empties nothing but `out/disk`: copy a run worth keeping to `results/` before the next one.
 
+**`--kb-uart` (off unless asked for)** sends a script's or the live view's keys and turns as the keyboard controller's own bytes on its serial line: the firmware finds them at its next audio block (0.2 to 1.6 ms after their time, posted by the audio thread as on the unit) and not at the main loop's turn (1 to 50 ms, and never while the main loop works). With it a knob's press (`down 61..64`, `up 61..64`) makes its click. `--kb-uart-delay US` adds a scan time; `--key-log` writes a line for every key the firmware posts, in either mode.
+
 The input script (`--input FILE`, `input/*.txt`): one event a line, `TIME_MS down|up|press KEY`, `TIME_MS turn KNOB STEPS`, `TIME_MS shot NAME`, `TIME_MS jack in|out` (a cable into or out of the line jack). Key numbers: 0 help, 1 metronome, 2..5 synth drum tape mixer, 6..9 the keys under the screen, 38 shift, 54..57 the knobs' clicks; knobs 0 blue .. 3 red.
 
 ```bash
@@ -212,6 +214,7 @@ Without it the emulator answers the disk at once and counts GDB's cycles (about 
 - **Devices take the unit's time.** A yaffs call, a raw eMMC read or write (the tapes), a CMD6 (answered done, no RSI CRC error), an I2C transfer: the answer is made at once, then the calling thread sleeps in FreeRTOS's own `vTaskDelay` for the nearest ticks (short waits spin in the firmware's busy-wait), so the other threads run meanwhile, as on the unit. One request at a time on the eMMC. The display's TE pulse comes every 17,067 us (the unit's), not 16,667.
 - **The core counts Blackfin+ cycles.** The dynamic branch predictor, the pointer registers' load and move latencies, push and pop a cycle a register, the L1 caches (16 KiB 4-way instructions, 16 KiB 2-way data, 32-byte lines, write-back) in front of L2, the boot ROM and DDR, system register reads. CYCLES, the core timer and every time the firmware measures follow. rom.c's functions cost what the ROM's own code costs under the model (`src/timing_rom.h`, measured with `--rom`).
 - `--timing dev` or `--timing cpu` turns on one half; `--tp NAME=VALUE` sets a parameter (emu.log lists them all with their meaning); `--timing-log` logs every device wait.
+- **`--tp fit=2` is the second fit of the cycle model** (2026-11-30), made from a unit's own performance monitor: a store that misses is merged with its line's fill, victims go out behind it, the caches replace round-robin, a CSYNC or SSYNC costs 45 cycles, the frame clear takes its 0.65 ms. Use it for a pack's frame cost: on a unit's own tape and packs deck's frame reads 0.95 of the unit (1.50 with the first fit). `--timing unit` alone stays the first fit, unchanged. `--tp win=S` and `--tp prof=S` print the model's counters. `research/emulator.md`, "The second fit and the controller's bytes".
 
 It changes how threads interleave, so outputs differ from a run without it: that is the point (speedlock 1's race shows only with it). It runs two to three times slower than without it (meant for batch runs; the live view drops frames).
 

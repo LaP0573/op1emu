@@ -199,6 +199,8 @@ static void te_pulse (void *arg)
  * The emulator does the fill at once when CTL's bit 0 is set and reads the DMA as idle. */
 static u32 crc_regs[2][0x20], fdma_regs[2][0x10];
 static u64 fills[2];
+static u64 fill_end[2];           /* emulator-gaps (--timing with --tp fit=2): until when the fill's DMA says it runs */
+u64 tm_fill_cycles (u32 n);
 static const u32 crc_base[2] = { 0x200b0000, 0x200b1000 }, fdma_base[2] = { 0x200a1000, 0x200a3000 };
 static void crc_fill (int k)
 {
@@ -210,6 +212,7 @@ static void crc_fill (int k)
   if (!mem_ptr (addr)) { fills[k]++; return; }
   int twod = (cfg >> 26) & 1;
   if (!twod) ycnt = 1;
+  fill_end[k] = emu_time + tm_fill_cycles (ycnt * xcnt * msize);
   for (u32 y = 0; y < ycnt; y++)
     for (u32 x = 0; x < xcnt; x++) {
       for (u32 i = 0; i < msize; i += 4) if (mem_ptr (addr + i)) mem_write32 (addr + i, fill);
@@ -236,7 +239,7 @@ static u32 fdma_rd (u32 addr, int size, int *handled)
 {
   int k = addr >= 0x200a3000;
   u32 off = (addr - fdma_base[k]) >> 2;
-  if (off == 0x30 >> 2) return 0;                 /* STAT: idle */
+  if (off == 0x30 >> 2) return emu_time < fill_end[k] ? 0x200 : 0;   /* STAT: idle (with the second fit of --timing: running while the fill would be) */
   return fdma_regs[k][off & 0xf];
 }
 static void fdma_wr (u32 addr, int size, u32 v, int *handled)

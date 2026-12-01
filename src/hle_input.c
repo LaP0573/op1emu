@@ -44,6 +44,33 @@
  * the map (0x8fca54dc, where open-field's base keeps its copy for the door's confirm page: build_door4.s). So code
  * that reads which keys are held (the door's T1 and T2) sees the script's keys. Off by default: the runs stay as
  * they were.
+ *
+ * --kb-uart (emulator-gaps, 2026-11-30): keys and turns go in as the controller's own bytes on its serial link, the
+ * way they reach the firmware on the unit. Read in the firmware (research/knowledge/os/keys-input.md, "The
+ * controller's link"):
+ *   - The controller's UART receives into a ring by a circular DMA (no receive interrupt). Each audio block the audio
+ *     thread polls the link (0x8fca56e4 -> the link's poll 0x11a0109c -> the UART's receive 0x11a00900): the DMA
+ *     channel's STAT (+0x30) must say it runs (bits 10:8), the write place is the ring's size less XCNT_CUR (+0x34),
+ *     and the new bytes go to the parser 0x8c057a50.
+ *   - The parser takes frames ended by a 0 byte, in COBS (a count byte, then that many less one bytes that are not 0;
+ *     a 0 stands between two counts): {to and from: the low four bits the receiver's number, 0, kind, length n, n
+ *     bytes, a CRC-8 of all before it (the table at 0x840012e0, start 0)}. A whole frame for the firmware's number
+ *     goes into the link's queue (0x11a00fe8).
+ *   - The same block the audio thread gives a semaphore, and the thread 0x8c0b5478 takes the controller's messages
+ *     off the queue (0x8fca4d28): kind 0x42 is the map of the keys held (the handler above), kind 0x45 a list of
+ *     {number, counts high, counts low}: numbers 1..4 are the four knobs, their counts signed, handed to the
+ *     accumulate 0x8c0b294c. The key thread then does what it does with a record or a knob's counts.
+ * The emulator: the DMA channel of the controller's UART (0x20087000 or 0x20089000, by the UART object's port) says it
+ * runs and counts as the bytes come, 10 us a byte (1 Mbaud, 8N1), from the script's time on (plus --kb-uart-delay US:
+ * the controller's own scan time, not known); the bytes are written into the firmware's ring. Nothing of the firmware
+ * is called: the audio thread finds the bytes at its next block, as on the unit. A knob's press is the controller's
+ * key 54..57: the firmware hands the modes its down and up as key 61..64 and, when the knob was not turned meanwhile,
+ * a click 54..57 behind the up (0x8c0b1d00, 0x8c0b1c30). So with --kb-uart a script's `down 61` .. `up 64` (a knob
+ * pressed) are sent as the controller's 54..57 and make the click as a hand's press does; a turn between the two
+ * leaves the click out. A script's shots are taken at their own time as well (at the audio block's poll), not at the
+ * main loop's next turn. Off by default: the runs stay as they were.
+ * --key-log: a line for every record the firmware posts to the key thread (0x8c0b2794) and every count it adds to a
+ * knob (0x8c0b294c), with the task that did it: to see when a key arrived, in either mode.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +91,7 @@ static u64 kb_held;
 
 enum { EV_DOWN, EV_UP, EV_TURN, EV_SHOT, EV_JACK };
 void hle_input_live_init (void);
-struct ev { u64 ms; int kind, a, b; char name[64]; };
+struct ev { u64 ms; int kind, a, b; char name[64]; int taken; };
 static struct ev *evs;
 static int nev, next_ev;
 /* events set off by a log line (when "TEXT" +MS ...): waiting, then due at a time */
@@ -141,6 +168,7 @@ char hle_input_last[64];
 static struct ev *next_due (u64 now_ms)
 {
   if (lq_head != lq_tail) { struct ev *e = &lq[lq_head]; lq_head = (lq_head + 1) % LQ; return e; }
+  while (next_ev < nev && evs[next_ev].taken) next_ev++;       /* (--kb-uart: sent on the controller's line already) */
   if (next_ev < nev && evs[next_ev].ms <= now_ms) return &evs[next_ev++];
   if (ntq && tq[0].ms <= now_ms) {
     static struct ev e;
@@ -169,6 +197,152 @@ void hle_input_log_line (const char *line)
 }
 int hle_input_triggers (void) { return ntrig; }
 
+/* ------------------------------------------------------------------ --kb-uart: the controller's bytes (see the top) */
+#define KB_UART_OBJ  (KB_OBJECT + 0x81f8)   /* the controller's UART object: the receive's own object (0x11a00900's R0) */
+#define KB_LINK      (KB_OBJECT + 4)        /* its link: +0x7f6f the firmware's number, +0x7f70 the controller's */
+#define KB_CRC_TABLE 0x840012e0             /* the parser's CRC-8 table (read from the image: nothing of it is kept here) */
+#define KB_BYTE_CYC  4000                   /* a byte at 1 Mbaud, 8N1: 10 us */
+#define FW_ACCUM     0x8c0b294c             /* (knob, counts): add to a knob's counter */
+int emu_kb_uart, emu_key_log;
+u32 emu_kb_uart_delay_us;
+void mmr_add (u32 lo, u32 hi, u32 (*rd) (u32, int, int *), void (*wr) (u32, int, u32, int *), const char *name);
+static struct { u64 t; u8 b; } kbq[8192];   /* bytes on the wire: when each has arrived */
+static u32 kbq_head, kbq_tail;
+static u64 kb_line_free;                    /* when the line has sent all that was given it */
+static u32 kb_chan, kb_ring, kb_size, kb_wr;   /* the DMA channel's registers, the firmware's ring, the write place */
+static u64 kb_frames, kb_bytes, kb_last_sent;
+static int kb_said;
+
+/* the ring and the channel, once the firmware has made the UART's object: 1 when ready */
+static int kb_ready (void)
+{
+  if (kb_chan) return 1;
+  u32 vt = mem_read32 (KB_UART_OBJ);
+  if ((vt >> 24) != 0x84 && (vt >> 24) != 0x08) return 0;
+  u32 base = KB_UART_OBJ + mem_read32 (vt - 0xc);
+  u32 size = mem_read32 (base + 0x20), ring = mem_read32 (base + 0x24);
+  if (!size || (size & (size - 1)) || size > 65536 || !mem_ptr (ring)) return 0;
+  kb_size = size; kb_ring = ring;
+  kb_wr = mem_read32 (base + 8) & (size - 1);            /* where the firmware reads next: nothing is waiting */
+  kb_chan = mem_read32 (KB_UART_OBJ + 4) ? 0x20089000 : 0x20087000;
+  LOG ("input: kb-uart: the controller's UART is port %u (receive DMA %08x), its ring %u bytes at %08x, from place %u\n",
+       mem_read32 (KB_UART_OBJ + 4), kb_chan, kb_size, kb_ring, kb_wr);
+  return 1;
+}
+/* the bytes that have arrived by now, into the ring */
+static void kb_arrive (void)
+{
+  while (kbq_head != kbq_tail && kbq[kbq_head % 8192].t <= emu_time) {
+    u32 a = kb_ring + kb_wr;
+    mem_write8 (a, kbq[kbq_head % 8192].b);
+    { extern int pa_cache; void tm_dma (u32, u32, int, const char *); if (pa_cache) tm_dma (a, 1, 1, "the keyboard controller's receive DMA"); }
+    kb_wr = (kb_wr + 1) & (kb_size - 1);
+    kbq_head++;
+  }
+}
+/* one message (kind, n bytes) onto the line from the time `at` (cycles): framed as the parser wants it */
+static void kb_frame (u8 kind, const u8 *pay, int n, u64 at)
+{
+  u8 m[64], f[72];
+  int len = 0, k = 0;
+  m[len++] = (u8) (mem_read8 (KB_LINK + 0x7f70) << 4 | (mem_read8 (KB_LINK + 0x7f6f) & 15));
+  m[len++] = 0;
+  m[len++] = kind;
+  m[len++] = (u8) n;
+  for (int i = 0; i < n; i++) m[len++] = pay[i];
+  u8 crc = 0;
+  for (int i = 0; i < len; i++) crc = mem_read8 (KB_CRC_TABLE + (u8) (m[i] ^ crc));
+  m[len++] = crc;
+  /* COBS: a count byte before each run of bytes that are not 0 */
+  int code_at = k++;
+  u8 code = 1;
+  for (int i = 0; i < len; i++) {
+    if (m[i]) { f[k++] = m[i]; code++; }
+    else { f[code_at] = code; code_at = k++; code = 1; }
+  }
+  f[code_at] = code;
+  f[k++] = 0;
+  u64 t = at + (u64) emu_kb_uart_delay_us * (CCLK_HZ / 1000000);
+  if (t < kb_line_free) t = kb_line_free;
+  kb_last_sent = t;
+  for (int i = 0; i < k; i++) {
+    if (kbq_tail - kbq_head >= 8192) { LOG ("input: kb-uart: the line's queue is full, bytes dropped\n"); break; }
+    t += KB_BYTE_CYC;
+    kbq[kbq_tail % 8192].t = t; kbq[kbq_tail % 8192].b = f[i];
+    kbq_tail++;
+  }
+  kb_line_free = t;
+  kb_frames++; kb_bytes += k;
+}
+/* a script's or the live view's key or turn, as the controller reports it; 0 when it is not the controller's */
+static int kb_send (const struct ev *e, u64 at)
+{
+  if (e->kind == EV_TURN) {
+    int c = 2 * e->b;                                       /* two counts a detent */
+    u8 pay[3] = { (u8) ((e->a & 3) + 1), (u8) (c >> 8), (u8) c };
+    kb_frame (0x45, pay, 3, at);
+    LOG ("input: %.3f s: knob %d turned %d step(s) (the controller's message, on the line at %.6f s)\n", (double) emu_time / CCLK_HZ, e->a, e->b, (double) kb_last_sent / CCLK_HZ);
+    snprintf (hle_input_last, sizeof hle_input_last, "turn %d %+d at %llu ms", e->a, e->b, (unsigned long long) (emu_time / (CCLK_HZ / 1000)));
+    return 1;
+  }
+  if (e->kind != EV_DOWN && e->kind != EV_UP) return 0;
+  int key = e->a >= 61 && e->a <= 64 ? e->a - 7 : e->a;     /* a knob pressed: the controller's 54..57 */
+  if (key < 0 || key > 63) return 0;
+  u64 bit = 1ull << key;
+  kb_held = e->kind == EV_DOWN ? kb_held | bit : kb_held & ~bit;
+  u8 pay[8];
+  for (int i = 0; i < 8; i++) pay[i] = (u8) (kb_held >> (8 * i));
+  kb_frame (0x42, pay, 8, at);
+  LOG ("input: %.3f s: key %d %s (the controller's report %016llx, on the line at %.6f s)\n", (double) emu_time / CCLK_HZ, e->a,
+       e->kind == EV_DOWN ? "down" : "up", (unsigned long long) kb_held, (double) kb_last_sent / CCLK_HZ);
+  snprintf (hle_input_last, sizeof hle_input_last, "%s %d at %llu ms", e->kind == EV_DOWN ? "down" : "up", e->a, (unsigned long long) (emu_time / (CCLK_HZ / 1000)));
+  return 1;
+}
+/* every key and turn that is due goes onto the line, stamped with its own time (the live view's: now) */
+static void kb_take_events (void)
+{
+  if (!kb_ready ()) { if (!kb_said++) LOG ("input: kb-uart: the controller's UART is not set up yet; keys wait\n"); return; }
+  u64 now_ms = emu_time / (CCLK_HZ / 1000);
+  while (lq_head != lq_tail) { kb_send (&lq[lq_head], emu_time); lq_head = (lq_head + 1) % LQ; }
+  for (int i = next_ev; i < nev && evs[i].ms <= now_ms; i++) {
+    if (evs[i].taken || evs[i].kind == EV_JACK) continue;
+    if (evs[i].kind == EV_SHOT) { shot (evs[i].name); evs[i].taken = 1; }   /* a shot at its own time too, not at the main loop's turn */
+    else if (kb_send (&evs[i], evs[i].ms * (CCLK_HZ / 1000))) evs[i].taken = 1;
+  }
+  while (ntq && tq[0].ms <= now_ms) {
+    if (!kb_send (&tq[0], tq[0].ms * (CCLK_HZ / 1000))) break;
+    memmove (tq, tq + 1, --ntq * sizeof *tq);
+  }
+}
+static u32 kb_dma_rd (u32 addr, int size, int *handled)
+{
+  if (!kb_ready () || (addr & ~0xfffu) != kb_chan) { *handled = 0; return 0; }
+  u32 off = addr & 0xfff;
+  if (off == 0x30) { kb_take_events (); kb_arrive (); return 0x200; }     /* STAT: it runs (a transfer under way) */
+  if (off == 0x34) { kb_arrive (); return kb_size - kb_wr; }              /* XCNT_CUR: what is left of the ring's turn */
+  *handled = 0;
+  return 0;
+}
+/* --key-log: what the firmware posts, and when */
+static const char *task_now (void)
+{
+  static char n[20];
+  u32 t = mem_read32 (0x11802f24);
+  for (int i = 0; i < 16; i++) { n[i] = t ? (char) mem_read8 (t + 52 + i) : 0; if (n[i] < 32 || n[i] > 126) n[i] = 0; }
+  n[16] = 0;
+  return n[0] ? n : "?";
+}
+static int h_post_log (u32 pc, void *a)
+{
+  LOG ("key-log: %.6f s: key %u value %u posted (task %s, called from %08x)\n", (double) emu_time / CCLK_HZ, mem_read32 (DREG (0)), mem_read32 (DREG (0) + 4), task_now (), RETSREG);
+  return 0;
+}
+static int h_accum_log (u32 pc, void *a)
+{
+  LOG ("key-log: %.6f s: knob %u counts %d added (task %s, called from %08x)\n", (double) emu_time / CCLK_HZ, DREG (0), (int) DREG (1), task_now (), RETSREG);
+  return 0;
+}
+
 static int h_main_loop (u32 pc, void *a)
 {
   if (in_call) return 0;
@@ -184,6 +358,7 @@ static int h_main_loop (u32 pc, void *a)
     return 1;
   }
   u64 now_ms = emu_time / (CCLK_HZ / 1000);
+  if (emu_kb_uart) kb_take_events ();
   struct ev *e, jack_auto = { 0, EV_JACK, 1, 0, "" };
   if (emu_line_in_path && !line_in_jack_done && emu_line_in_jack_ms && now_ms >= emu_line_in_jack_ms) {
     /* --line-in: a cable into the line jack once the unit is up (--line-in-jack MS, 5000 by default: at the first
@@ -321,9 +496,18 @@ void hle_input_live_init (void)
   if (hooked++) return;
   hook_add (MAIN_LOOP_PC, h_main_loop, 0, "input: the main loop");
   hook_add (RETURN_PC, h_return, 0, "input: return");
+  if (emu_kb_uart) {
+    mmr_add (0x20087000, 0x20087040, kb_dma_rd, 0, "UART0 receive DMA (kb-uart)");
+    mmr_add (0x20089000, 0x20089040, kb_dma_rd, 0, "UART1 receive DMA (kb-uart)");
+  }
+  if (emu_key_log) {
+    hook_add (FW_POST, h_post_log, 0, "key-log: post");
+    hook_add (FW_ACCUM, h_accum_log, 0, "key-log: knob counts");
+  }
 }
 
 void hle_input_report (void)
 {
   if (nev) LOG ("input: %d of %d event(s) done, %llu call(s) into the firmware\n", next_ev, nev, (unsigned long long) calls_made);
+  if (emu_kb_uart) LOG ("input: kb-uart: %llu message(s), %llu byte(s) on the controller's line; %u still on the way\n", (unsigned long long) kb_frames, (unsigned long long) kb_bytes, kbq_tail - kbq_head);
 }

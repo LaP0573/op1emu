@@ -62,6 +62,17 @@ static struct { const char *name; double v; const char *what; } cp[] = {
   { "mmr_wr", 4, "a system register write (buffered): cycles" },
   { "cmmr_rd", 2, "a core register read: cycles" },
   { "irq", 6, "an interrupt's entry: cycles (the pipeline refilled)" },
+  { "fit", 1, "(the model's fit) 1: as fitted 2026-11-26; 2: the fit of 2026-11-30 (a store that misses does not hold the core: its line fills behind it in a fill buffer; a victim goes out behind the fill)" },
+  { "fv_depth", 4, "(fit 2) the fill and victim buffer: entries (ADI gives no depth; with 4 the model waits for an entry 79 times a ms on the idle tape screen, where the unit's monitor counted 154: event 145)" },
+  { "repl", 1, "(fit 2) which line of a full set is put out: 1 the ways in turn (round robin, what ADI's reference says of the Blackfin+), 0 the least recently used (the legacy Blackfin's)" },
+  { "fv_victim", 1, "(fit 2) 1: a victim keeps its entry of the buffer until it is written; 0: the entry is free when the fill is in" },
+  { "fill_ns", 3, "(fit 2) the frame clear (CRC0 in fill mode with its DMA, 215,040 bytes): ns a byte while the caller waits (the unit's draw of the tape screen under deck is 0.65 ms longer than the emulator's with the clear done at once)" },
+  { "i_line2", 44, "(fit 2) an instruction line from DDR: cycles the port is held (the unit waits 3 to 7 cycles a fetch miss for the instruction side's fill buffer, event 131; a small stage fetched anew every block costs 824 cycles there)" },
+  { "ddr_wb2", 16, "(fit 2) a dirty line written back to DDR: cycles the port is held (a fill and a victim's write together take 70: the unit's busiest millisecond filled and replaced 5,700 lines)" },
+  { "sync", 45, "(fit 2) a CSYNC or SSYNC: cycles the core stands (the unit's performance monitor: 38 to 50 stall cycles a sync, events 10 and 12)" },
+  { "victim_rd", 4, "(fit 2) a dirty line read out of L1 on its way out: cycles the data side stands (32 bytes at 64 bits a cycle)" },
+  { "win", 0, "(a diagnostic) a line of the model's counters every so many seconds of the unit's time (0: none)" },
+  { "prof", 0, "(a diagnostic) from this second on, the cycles and stalls by 4 KiB page of code, listed at the end (0: none)" },
   { 0, 0, 0 }
 };
 static double P (const char *n)
@@ -69,6 +80,13 @@ static double P (const char *n)
   for (int i = 0; cp[i].name; i++) if (!strcmp (cp[i].name, n)) return cp[i].v;
   fprintf (stderr, "timing: no parameter %s\n", n);
   exit (2);
+}
+/* (fit 2) the frame clear's time in cycles for n bytes: 0 with the first fit or without --timing (src/devices.c) */
+extern int tm_dev;
+u64 tm_fill_cycles (u32 n)
+{
+  if (!(tm_cpu || tm_dev) || P ("fit") != 2) return 0;
+  return (u64) (n * P ("fill_ns") * 0.4);
 }
 int tm_cpu_param_set (const char *name, double v)
 {
@@ -108,7 +126,7 @@ void tm_cpu_page (u32 pg, u32 cacheable)
 }
 
 /* ------------------------------------------------------------------ the caches (tags only) */
-struct cline { u32 tag; u8 valid, dirty; u64 lru; };
+struct cline { u32 tag; u8 valid, dirty; u64 lru; u64 ready; };   /* ready (fit 2): when a line still filling behind a store has its bytes */
 static struct cline *ic, *dc;     /* sets x ways */
 static u8 *dc_stale;              /* emulator-parity, --cache-model: by data cache entry, 1 when a DMA wrote memory under it */
 extern int pa_cache;
@@ -121,6 +139,16 @@ static u64 st_ifetch, st_imiss, st_dacc, st_dmiss, st_dwmiss, st_wback, st_unc, 
 static u64 st_stall_i, st_stall_d, st_stall_br, st_stall_wb, st_extra_pp, st_irq;
 u64 tm_stall_reg;
 #define st_stall_reg tm_stall_reg
+/* diagnostics (--tp win, --tp prof: further down) */
+static u32 k_i_line;             /* an instruction line's hold of the DDR port (fit 2: its own; else ddr_line) */
+static u32 k_fit, k_fv_depth, k_victim_rd, k_repl, k_fv_victim, k_sync;
+static u8 *ic_rr, *dc_rr;         /* (fit 2, repl 1) by set: the way that goes next */
+static u64 fv_done[8];            /* (fit 2) the fill and victim buffer: when each entry is free again */
+static u64 st_fv_stall, st_fv_times, st_inflight;
+static u64 st_stall_d_port;       /* of the data stalls: waiting for the port (a transfer before this one) */
+struct pprof { u64 cyc, sd, si, sbr, dmiss, dwmiss, imiss; };
+static struct pprof *pprof;
+static u32 prof_pg; static u64 prof_t;
 
 static inline int port_of (u8 k) { return k == MK_DDR || k == MK_UNC ? 0 : 1; }
 /* a transfer of `hold` cycles on the port of memory kind k, asked now: its start */
@@ -153,9 +181,14 @@ static inline struct cline *lookup (struct cline *c, u32 sets, int ways, u32 a, 
     if (s[w].valid && s[w].tag == line) { s[w].lru = ++lru_clock; *hit = 1; return &s[w]; }
     if (!s[w].valid ? (v->valid || v > &s[w]) : (v->valid && s[w].lru < v->lru)) v = &s[w];
   }
+  if (__builtin_expect (ic_rr != 0, 0) && v->valid) {         /* a full set: the ways in turn */
+    u8 *rr = (c == ic ? ic_rr : dc_rr) + set;
+    v = &s[*rr];
+    *rr = (u8) ((*rr + 1) % ways);
+  }
   if (victim) *victim = *v;
   if (c == dc && dc_stale) dc_stale[v - dc] = 0;
-  v->valid = 1; v->dirty = 0; v->tag = line; v->lru = ++lru_clock;
+  v->valid = 1; v->dirty = 0; v->tag = line; v->lru = ++lru_clock; v->ready = 0;
   *hit = 0;
   return v;
 }
@@ -170,10 +203,40 @@ static u64 ifetch (u32 a, u64 now)
   lookup (ic, k_ic_sets, 4, a, &hit, 0);
   if (hit) return 0;
   st_imiss++;
-  u32 first = k == MK_L2 || k == MK_ROM ? k_l2_first : k_ddr_first, line = k == MK_L2 || k == MK_ROM ? k_l2_line : k_ddr_line;
+  u32 first = k == MK_L2 || k == MK_ROM ? k_l2_first : k_ddr_first, line = k == MK_L2 || k == MK_ROM ? k_l2_line : k_i_line;
   u64 start = port_take (k, now, line);
   WB_FILL (a, now, line);   /* wbuf: asked at now (reads go before waiting writes there) */
   return start - now + first;
+}
+
+/* (fit 2) a data line that missed, by a load or by a store, at time t: the stall. By ADI's Programming Reference
+   (7-42): cached traffic goes through the Fill/Victim buffer; in write-back mode a store that misses has its line
+   filled and the store's bytes merge with the fill in the buffer, which forwards and gathers; a dirty line put out is
+   read from L1 through a read port (the data side stands meanwhile) and sent on behind. So a load waits for its
+   line's first word; a store goes on at once, its line arriving behind it (a load from that line before then waits
+   for it); either waits when no entry of the buffer is free. The unit's own counts (watchdog 22's performance
+   monitor, 2026-11-30) are what this was fitted to: research/emulator.md "Timing", the fit of 2026-11-30. */
+static u64 miss2 (struct cline *e, const struct cline *old, u8 k, u64 t, int write)
+{
+  u64 stall = 0;
+  int dirty = old->valid && old->dirty;
+  if (dirty) { st_wback++; stall += k_victim_rd; t += k_victim_rd; }
+  u32 slot = 0;
+  for (u32 i = 1; i < k_fv_depth; i++) if (fv_done[i] < fv_done[slot]) slot = i;
+  if (fv_done[slot] > t) { u64 w = fv_done[slot] - t; stall += w; t += w; st_fv_stall += w; st_fv_times++; }
+  u32 first = k == MK_DDR ? k_ddr_first : k_l2_first, hold = k == MK_DDR ? k_ddr_line : k_l2_line;
+  u64 s = port_take (k, t, hold);
+  WB_FILL ((e->tag << 5), t, hold);   /* wbuf */
+  e->ready = s + first;
+  u64 end = s + hold;
+  if (dirty) {                         /* the victim goes out behind the fill */
+    u8 vk = mkind[(old->tag << 5) >> 12];
+    u32 vh = vk == MK_DDR ? k_ddr_wb : k_l2_line;
+    end = port_take (vk, end, vh) + vh;
+  }
+  fv_done[slot] = k_fv_victim ? end : s + hold;
+  if (!write) { st_stall_d_port += s - t; stall += s - t + first; }
+  return stall;
 }
 
 /* the core's own data access (src/emu.c, the bus's slow path): its stall goes onto the clock */
@@ -192,10 +255,15 @@ void tm_data (u32 a, int size, int write)
       e->lru = ++lru_clock;
       e->dirty |= write;
       st_dacc++;
+      if (__builtin_expect (e->ready > emu_time, 0) && !write) {     /* (fit 2) a load from a line still on its way in */
+        st_inflight += e->ready - emu_time; st_stall_d += e->ready - emu_time;
+        if (pprof) pprof[prof_pg].sd += e->ready - emu_time;
+        emu_time = e->ready;
+      }
       return;
     }
   }
-  u64 now = emu_time, stall = 0;
+  u64 now = emu_time, stall = 0, m0 = st_dmiss, m1 = st_dwmiss;
   st_dacc++;
   switch (k) {
   case MK_CMMR: if (!write) stall = k_cmmr_rd; break;
@@ -227,7 +295,8 @@ void tm_data (u32 a, int size, int write)
         struct cline old;
         struct cline *e = lookup (dc, k_dc_sets, 2, at, &hit, &old);
         e->dirty = 1;
-        if (!hit) {
+        if (!hit && k_fit == 2) { st_dwmiss++; stall += miss2 (e, &old, k, now + stall, 1); }
+        else if (!hit) {
           st_dwmiss++;
           if (old.valid && old.dirty) {
             st_wback++;
@@ -237,13 +306,15 @@ void tm_data (u32 a, int size, int write)
           u32 first = k == MK_DDR ? k_ddr_first : k_l2_first, hold = k == MK_DDR ? k_ddr_line : k_l2_line;
           u64 t = now + stall, s = port_take (k, t, hold);
           WB_FILL (at, t, hold);   /* wbuf */
+          st_stall_d_port += s - t;
           stall += s - t + first;
         }
       } else {
         struct cline old;
         struct cline *e = lookup (dc, k_dc_sets, 2, at, &hit, &old);
-        (void) e;
-        if (!hit) {
+        if (!hit && k_fit == 2) { st_dmiss++; stall += miss2 (e, &old, k, now + stall, 0); }
+        else if (hit && e->ready > now + stall) { st_inflight += e->ready - (now + stall); stall = e->ready - now; }   /* (fit 2) */
+        else if (!hit) {
           st_dmiss++;
           if (old.valid && old.dirty) {        /* the victim goes out first, through the buffer */
             st_wback++;
@@ -253,12 +324,17 @@ void tm_data (u32 a, int size, int write)
           u32 first = k == MK_DDR ? k_ddr_first : k_l2_first, hold = k == MK_DDR ? k_ddr_line : k_l2_line;
           u64 t = now + stall, s = port_take (k, t, hold);
           WB_FILL (at, t, hold);   /* wbuf */
+          st_stall_d_port += s - t;
           stall += s - t + first;
         }
       }
     }
   } }
   if (stall) { st_stall_d += stall; emu_time += stall; }
+  if (__builtin_expect (pprof != 0, 0)) {
+    struct pprof *q = pprof + prof_pg;
+    q->sd += stall; q->dmiss += st_dmiss - m0; q->dwmiss += st_dwmiss - m1;
+  }
 }
 
 /* emulator-parity, --cache-model: a DMA transfer of n bytes at a (write: into memory). The cache holds tags only, so
@@ -557,6 +633,52 @@ u64 tm_rom_cost (u32 pc)
   return 0;
 }
 
+
+/* ------------------------------------------------------------------ diagnostics (--tp win=S, --tp prof=S)
+ * win: every S seconds of the unit's time one line of what the model counted since the last (per millisecond, to hold
+ * against the unit's performance monitor: watchdog 22's "PMU control" lines). prof: from second S on, the clock's
+ * cycles, the stalls and the misses by the 4 KiB page of code that ran, listed at the end (the 60 dearest pages). */
+static u32 k_win, k_prof;
+static u64 win_next, win_t0, win_i0;
+static u64 w_fvs, w_fvt, w_infl;
+static u64 w_imiss, w_dmiss, w_dwmiss, w_wback, w_si, w_sd, w_sbr, w_sreg, w_swb, w_irq, w_sd_port, w_brmiss;
+static void win_line (u64 now)
+{
+  double ms = (double) (now - win_t0) / 4e5;
+  if (ms > 0 && win_t0)
+    LOG ("timing: win %.3f s: %.0f ms; a ms: %.0f instructions, %.0f cycles of them stalls: fetch %.0f (%.1f misses), data %.0f (%.1f read + %.1f write misses, %.1f written back; %.0f of it port waits, %.0f waits for a fill buffer %.1f times, %.0f loads from a line on its way), branches %.0f (%.1f wrong), address registers %.0f, syncs %.0f; %.2f interrupts\n",
+         now / 4e8, ms, (emu_insns - win_i0) / ms, (st_stall_i - w_si + st_stall_d - w_sd + st_stall_br - w_sbr + st_stall_reg - w_sreg + st_stall_wb - w_swb) / ms,
+         (st_stall_i - w_si) / ms, (st_imiss - w_imiss) / ms, (st_stall_d - w_sd) / ms, (st_dmiss - w_dmiss) / ms, (st_dwmiss - w_dwmiss) / ms,
+         (st_wback - w_wback) / ms, (st_stall_d_port - w_sd_port) / ms, (st_fv_stall - w_fvs) / ms, (st_fv_times - w_fvt) / ms, (st_inflight - w_infl) / ms, (st_stall_br - w_sbr) / ms, (st_brmiss - w_brmiss) / ms, (st_stall_reg - w_sreg) / ms,
+         (st_stall_wb - w_swb) / ms, (st_irq - w_irq) / ms);
+  win_t0 = now; win_i0 = emu_insns;
+  w_imiss = st_imiss; w_dmiss = st_dmiss; w_dwmiss = st_dwmiss; w_wback = st_wback; w_si = st_stall_i; w_sd = st_stall_d;
+  w_sbr = st_stall_br; w_sreg = st_stall_reg; w_swb = st_stall_wb; w_irq = st_irq; w_sd_port = st_stall_d_port; w_brmiss = st_brmiss;
+  w_fvs = st_fv_stall; w_fvt = st_fv_times; w_infl = st_inflight;
+  win_next = now + (u64) k_win * 400000000ull;
+}
+static int pprof_cmp (const void *a, const void *b)
+{
+  const struct pprof *x = pprof + *(const u32 *) a, *y = pprof + *(const u32 *) b;
+  return x->cyc < y->cyc ? 1 : x->cyc > y->cyc ? -1 : 0;
+}
+static void prof_report (void)
+{
+  if (!pprof) return;
+  u32 *ix = malloc (sizeof (u32) << 20), n = 0;
+  u64 all = 0;
+  for (u32 p = 0; p < (1u << 20); p++) if (pprof[p].cyc) { ix[n++] = p; all += pprof[p].cyc; }
+  qsort (ix, n, sizeof *ix, pprof_cmp);
+  LOG ("timing: prof: %llu cycles in %u pages of code since second %u\n", (unsigned long long) all, n, k_prof);
+  for (u32 i = 0; i < n; i++) {
+    struct pprof *q = pprof + ix[i];
+    LOG ("timing: prof %05x000 %11llu cycles; stalls: data %10llu fetch %10llu branch %9llu; misses: read %8llu write %8llu fetch %8llu\n", ix[i],
+         (unsigned long long) q->cyc, (unsigned long long) q->sd, (unsigned long long) q->si, (unsigned long long) q->sbr,
+         (unsigned long long) q->dmiss, (unsigned long long) q->dwmiss, (unsigned long long) q->imiss);
+  }
+  free (ix);
+}
+
 /* ------------------------------------------------------------------ one instruction, before it runs */
 u64 tm_ready[12];                 /* when each P/I register may be used for an address (the engine's quick path too) */
 #define ready tm_ready
@@ -570,6 +692,13 @@ static void step (const struct tm_dsc *d, u32 pc, int len)
 {
   u64 now = emu_time, t0 = now;
   tm_insns++;
+  if (__builtin_expect (k_win | k_prof, 0)) {
+    if (k_win && now >= win_next) win_line (now);
+    if (k_prof && now >= (u64) k_prof * 400000000ull) {
+      if (!pprof) { pprof = calloc (1 << 20, sizeof *pprof); prof_t = now; prof_pg = pc >> 12; }
+      pprof[prof_pg].cyc += now - prof_t; prof_t = now; prof_pg = pc >> 12;
+    }
+  }
   /* an interrupt's entry (or an exception's): the pipeline refilled */
   if (pc != next_pc && next_pc != ~0u && pc != LTREG (0) && pc != LTREG (1)) {
     u32 ivg = cec.ipend & ~(IVG_EMU_B | IVG_IRPTEN_B);
@@ -581,8 +710,8 @@ static void step (const struct tm_dsc *d, u32 pc, int len)
   prev_pc = pc;
   /* fetch: each new 32-byte line */
   u32 l0 = pc >> 5, l1 = (pc + len - 1) >> 5;
-  if (l0 != iline) { u64 s = ifetch (pc, now); now += s; st_stall_i += s; }
-  if (l1 != l0) { u64 s = ifetch (pc + len - 1, now); now += s; st_stall_i += s; }
+  if (l0 != iline) { u64 s = ifetch (pc, now); now += s; st_stall_i += s; if (pprof && s) { pprof[pc >> 12].si += s; pprof[pc >> 12].imiss++; } }
+  if (l1 != l0) { u64 s = ifetch (pc + len - 1, now); now += s; st_stall_i += s; if (pprof && s) { pprof[pc >> 12].si += s; pprof[pc >> 12].imiss++; } }
   iline = l1;
   /* an address register not ready */
   if (d->use) {
@@ -595,13 +724,14 @@ static void step (const struct tm_dsc *d, u32 pc, int len)
   }
   if (d->def_ld) for (u32 u = d->def_ld; u; u &= u - 1) ready[__builtin_ctz (u)] = now + k_pld;
   if (d->def_mv) for (u32 u = d->def_mv; u; u &= u - 1) ready[__builtin_ctz (u)] = now + k_pmv;
-  if (d->br) { u64 p = branch (d, pc, len); now += p; st_stall_br += p; }
+  if (d->br) { u64 p = branch (d, pc, len); now += p; st_stall_br += p; if (pprof) pprof[pc >> 12].sbr += p; }
   if (d->extra) { now += d->extra; st_extra_pp += d->extra; }
   if (d->flags & (FL_SYNC | FL_CACHE)) {
     if (d->flags & FL_SYNC) {         /* SSYNC / CSYNC: the write buffer drains */
       u64 last = 0, arrive = now;   /* (arrive: wbuf) */
       for (u32 i = 0; i < k_wb_depth; i++) if (wb_done[i] > last) last = wb_done[i];
       if (last > now) { st_stall_wb += last - now; now = last; }
+      if (k_fit == 2) { st_stall_wb += k_sync; now += k_sync; }
       if (__builtin_expect (wb_on, 0)) { u64 w = wb_sync (pc, mem_read16 (pc) == 0x0024, arrive, now); st_stall_wb += w; now += w; }   /* wbuf */
     } else now += cache_op (d->cop, PREG (d->sreg), now);
   }
@@ -654,10 +784,18 @@ void tm_cpu_init (void)
   k_ddr_wb = (u32) P ("ddr_wb"); k_ddr_unc = (u32) P ("ddr_unc_rd"); k_l2_first = (u32) P ("l2_first");
   k_l2_line = (u32) P ("l2_line"); k_l2_wr = (u32) P ("l2_wr"); k_wb_depth = (u32) P ("wb_depth");
   k_mmr_rd = (u32) P ("mmr_rd"); k_mmr_wr = (u32) P ("mmr_wr"); k_cmmr_rd = (u32) P ("cmmr_rd"); k_irq = (u32) P ("irq");
+  k_win = (u32) P ("win"); k_prof = (u32) P ("prof");
+  k_fit = (u32) P ("fit"); k_fv_depth = (u32) P ("fv_depth"); k_victim_rd = (u32) P ("victim_rd");
+  k_repl = (u32) P ("repl"); k_fv_victim = (u32) P ("fv_victim"); k_sync = (u32) P ("sync");
+  k_i_line = k_ddr_line;
+  if (k_fit == 2) { k_i_line = (u32) P ("i_line2"); k_ddr_wb = (u32) P ("ddr_wb2"); }
+  if (k_fv_depth < 1) k_fv_depth = 1;
+  if (k_fv_depth > 8) k_fv_depth = 8;
   if (k_wb_depth < 1) k_wb_depth = 1;
   if (k_wb_depth > 64) k_wb_depth = 64;
   ic = calloc (k_ic_sets * 4, sizeof *ic);
   dc = calloc (k_dc_sets * 2, sizeof *dc);
+  if (k_fit == 2 && k_repl) { ic_rr = calloc (k_ic_sets, 1); dc_rr = calloc (k_dc_sets, 1); }
   bp = calloc (k_bp_sets * bp_ways, sizeof *bp);
   if (!mkind) tm_cpu_page (0, 0);
   wb_init ();   /* wbuf */
@@ -666,12 +804,16 @@ void tm_cpu_init (void)
   for (int i = DLY_RET; i <= DLY_ABS; i++) bfin_dly[i] = 1;
   bfin_dly[DLY_MUL] = k_mul32;
   bfin_dly[DLY_PUSHM] = bfin_dly[DLY_POPM] = 1;     /* a cycle a register: the rest in the description */
-  for (int i = 0; cp[i].name; i++) LOG ("timing: cpu %s = %g (%s)\n", cp[i].name, cp[i].v, cp[i].what);
+  for (int i = 0; cp[i].name; i++) {
+    if (cp[i].what[0] == '(' && (cp[i].v == 0 || k_fit == 1)) continue;     /* a diagnostic that is off, the fit as it was: emu.log as it was */
+    LOG ("timing: cpu %s = %g (%s)\n", cp[i].name, cp[i].v, cp[i].what);
+  }
 }
 
 void tm_cpu_report (void)
 {
   rom_report ();
+  prof_report ();
   LOG ("timing: cpu: %llu instructions seen; fetch: %llu lines from L2/ROM/DDR, %llu missed (%.3f s of stalls)\n",
        (unsigned long long) tm_insns, (unsigned long long) st_ifetch, (unsigned long long) st_imiss, st_stall_i / 4e8);
   LOG ("timing: cpu: data: %llu accesses outside L1, %llu read misses, %llu write misses, %llu lines written back, %llu uncached, %llu system registers (%.3f s of stalls)\n",

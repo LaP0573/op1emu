@@ -1549,6 +1549,9 @@ int main (int argc, char **argv)
     else if (!strcmp (argv[i], "--usb-midi-socket") && i + 1 < argc) { extern const char *emu_usbmidi_socket; emu_usbmidi_socket = argv[++i]; }
     else if (!strcmp (argv[i], "--usb-midi-port") && i + 1 < argc) { extern const char *emu_usbmidi_port; emu_usbmidi_port = argv[++i]; }
     else if (!strcmp (argv[i], "--kb-handler")) { extern int emu_kb_handler; emu_kb_handler = 1; }
+    else if (!strcmp (argv[i], "--kb-uart")) { extern int emu_kb_uart; emu_kb_uart = 1; }               /* emulator-gaps: src/hle_input.c */
+    else if (!strcmp (argv[i], "--kb-uart-delay") && i + 1 < argc) { extern u32 emu_kb_uart_delay_us; emu_kb_uart_delay_us = strtoul (argv[++i], 0, 0); }
+    else if (!strcmp (argv[i], "--key-log")) { extern int emu_key_log; emu_key_log = 1; }
     else if (!strcmp (argv[i], "--restart") && i + 1 < argc) { extern int emu_restart_max; emu_restart_max = atoi (argv[++i]); }
     else if (!strcmp (argv[i], "--restarted") && i + 1 < argc) { extern int emu_restarted; emu_restarted = atoi (argv[++i]); }
     else if (!strcmp (argv[i], "--log-call") && i + 1 < argc) { static u32 lc[16]; static int nlc; if (nlc < 16) lc[nlc++] = strtoul (argv[++i], 0, 16); }

@@ -866,3 +866,38 @@ Clean: no fault, assert or exception, 24 packs run and none left out in every st
 - Files the firmware writes on the card are not copied back to the host folder.
 - A freshly written card is cleaned for the first 150 s or so (source 72 at 300 to 440 a second); the unit's 95 to 165 a second are reached after that.
 - `--freeze-stop` needs 15 s or more with `--timing unit` (some sets draw 30 frames a second there, and the 256-frame report lines are 8.5 s apart).
+
+## The second fit and the controller's bytes (2026-11-30) — both off unless asked for
+
+Two of the gaps `docs/GAPS.md` names first for pack authors, closed behind options. With neither option a run is the build before, byte for byte (the suite's nine cases and 17,838 checkpoints, `--no-jit`, `--timing unit`, `--timing dev`, and soak pairs with 24 packs). Soaked with both on for 32.7 minutes of the unit's time in four segments, 16.3 more on the emulated card with nesting, all clean; the sound with either option is the sound without, sample for sample. The reports and runs are in the owner's open-field work folder.
+
+### The second fit of the cycle model (`--timing unit --tp fit=2`)
+
+`--timing unit` alone is the model of 2026-11-26, unchanged. `--tp fit=2` changes what the unit's own performance monitor (watchdog 22's lines, the idle tape screen with the owner's packs) and ADI's Programming Reference showed to be wrong:
+
+- **A store that misses does not hold the core.** Its line is filled behind it in the fill and victim buffer (PRM 7-42: the store's bytes merge with the fill); a load from that line before it is in waits for it. A miss with no entry of the buffer free waits (`fv_depth` 4: the model then waits about as often as the unit's event 145 counts).
+- **A dirty victim is written behind the fill**, not before it, and holds the port 16 cycles (`ddr_wb2`): a fill and a victim's write together take 70, the rate of the unit's busiest millisecond (5,700 lines filled and replaced).
+- **Round-robin replacement** (`repl` 1): the Blackfin+ goes round a set's ways; least recently used is the legacy Blackfin's (PRM, glossary).
+- **An instruction line holds the port 44 cycles** (`i_line2`; a data line 54 as before).
+- **A CSYNC or SSYNC costs 45 cycles** (`sync`; the unit: 38 to 55).
+- **The frame clear takes its time**: CRC0's fill DMA says it runs for 3 ns a byte (`fill_ns`; 0.65 ms a clear) and the firmware's own wait loop waits (src/devices.c).
+
+Why: the first fit charged 70 stall cycles a data miss on the idle tape screen where the unit's monitor counts 49 a fill; a pack that paints the whole frame (deck: 7,000 store misses a frame) read 1.5 times the unit; TE's draw under deck (mostly the clear) 0.66.
+
+The figures, the unit against the first and the second fit, in the matched state (the unit's packs, tape 8, mother on the master; `gap-f1`, `gap-f4`) and in the first calibration's (`gap-g1`, `gap-g5`): the report's two tables. In short: matched state, the tape screen standing still: deck's frame 1.50 → 0.95 of the unit, TE's draw 0.66 → 0.99, all packs' frame calls 1.42 → 0.96, the whole frame's work 1.12 → 0.97, the audio thread's share 1.12 → 1.02, the data side's stall cycles 64,200 → 40,900 a ms (the unit: 41,900); 13 of 16 targets within 15% (7 before). The first calibration's 21 targets: 15 within 10% (13 before), 18 within 20% (20 before); deck there 1.59 → 1.06; train's stage and frame call moved out (0.79, 0.73).
+
+**A cost depends on the state.** markers' "0.15 times" and part of deck's "1.4 to 1.6 times" in the table of 2026-11-26 above were another tape and other sounds, not the model: calibrate on a disk put into the unit's own state (its tape, master effect, engines and pack files).
+
+Diagnostics, with either fit: `--tp win=S` prints the model's counters a millisecond every S seconds (instructions, fetch and data misses, the stalls by kind, waits for a fill buffer, syncs, interrupts), in the form of the unit's performance monitor lines; `--tp prof=S` lists cycles, stalls and misses by 4 KiB page of code from second S on.
+
+Open: the unit counts twice the model's instruction cache misses (event 130) and 1.6 times its address register stalls (event 16); event 13 ("committed instructions") reads an eighth of what the emulator executes in the same state, so it is not a count of every instruction. The targets that read low in both fits (train's frame call, the pictures put together at the start, `[init op1 (10)]`) are code that runs cold: if the unit does miss its instruction cache twice as often, that is where the cycles are.
+
+### Keys as the keyboard controller's own bytes (`--kb-uart`)
+
+On the unit a key does not come from "the controller's thread": the controller's bytes come into a ring by its UART's circular DMA, **the audio thread polls the link every block** (`0x8fca56e4` → `0x11a0109c` → `0x11a00900` → the parser `0x8c057a50`), the key map (message 0x42) is handled at once on the audio thread and its records posted to the key thread from there, and the knobs' counts (message 0x45) are added by SeqThread, which the audio side wakes each block. A knob's switch is the controller's key 54..57; the key thread makes of it the press (61..64) and, with no turn between, the click (54..57).
+
+With `--kb-uart` (`src/hle_input.c`) a scripted or live key or turn becomes the controller's frame (COBS between 0 bytes: the address, a byte, the kind, the length, the bytes, a CRC-8 from the firmware's own table), its bytes arrive 10 us apart from the script's time on, the receive DMA channel's STAT says it runs and XCNT_CUR follows the bytes. Nothing of the firmware is called: its own poll finds the bytes. A script's keys 61..64 go as the controller's 54..57; scripted shots are taken at their own time. `--kb-uart-delay US` adds the controller's scan time (not known; 0). `--key-log` writes every record the firmware posts and every count it adds, with the task.
+
+Measured with one script of 16 events: from the script's time to the firmware's post **1.07 to 50.4 ms (median 10.3) through the main loop's turn, 0.22 to 1.65 ms (median 0.81) with `--kb-uart`**; under `--timing unit` the old path left three events undelivered 1.4 s after their time (the main loop was loading the synth's screen: a note held that no unit would hold), `--kb-uart` delivered all within 1.47 ms. The records are posted by SportThread and the counts by SeqThread, as on the unit. A knob's press now makes its click.
+
+Not modelled: the two bytes in front of a message's kind as a real controller sends them (no capture exists; the firmware reads only the first's low four bits), the controller's scan time, the key map's longer form with a velocity, the controller's requests on the line (still answered at the request function), the jack's events (still at the main loop's turn).
