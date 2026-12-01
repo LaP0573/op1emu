@@ -1,69 +1,152 @@
 # op1emu: an emulator of the OP-1 Field
 
-It runs the exact firmware image on the owner's unit (`../unit/install-folder/open-field-os.ldr`, OS 1.7.3 with open-field's loader) on this Mac: the ADSP-BF707's Blackfin+ core, its memory, its interrupts, and the parts of the unit the firmware needs, in high-level emulation where that was quicker. The write-up, with the evidence for every model and hook and what is still missing, is `research/emulator.md`.
+op1emu runs your OP-1 Field's own firmware (OS 1.7.3 with open-field's loader) on a computer. It emulates the ADSP-BF707's Blackfin+ core, its memory and interrupts, and the parts of the unit the firmware needs. You can play the unit in a browser (the live view) or script it in batch runs, with your own packs on it.
 
-Nothing here touches the unit. This folder is in `.git/info/exclude` and holds things of the unit (its disk's files, its pictures): it never goes into a repository.
-
-## Read first
-
-- **[docs/GAPS.md](docs/GAPS.md): where the emulator is not a real unit.** What to trust, what to check on a unit, and every known hole, by part.
-- **[docs/FREEZE-ADVISORY.md](docs/FREEZE-ADVISORY.md): pack authors, read this if your pack has hand-written DSP loops.** A loop with no `CSYNC` behind it froze a unit; the emulator cannot show it.
-- **[docs/PORTING.md](docs/PORTING.md):** everything specific to macOS and Apple silicon, and what a Linux or Windows port needs.
-- **[CONTRIBUTING.md](CONTRIBUTING.md):** how to send a pull request (bring your own firmware, the self-tests, say what ran on a unit). GPL-3.0.
-
-## The live view (play it in a browser)
-
+**It holds code only.** No firmware, no copy of a unit's disk, no tapes, no TE font or pictures: you bring your own, from your own unit. GPL-3.0 (`core/bfin-sim.c` is GDB's Blackfin simulator). Not affiliated with Teenage Engineering.
 
 https://github.com/user-attachments/assets/80c95a90-4d30-42ba-b2d9-668b8a619b4e
 
+## Read first
 
-Double-click `./live.command` in Finder: Terminal starts the live view at the owner's normal priority (a start from a background tool's shell runs in a lower band and gets the slow cores on a busy Mac: 59.9 against 91.6 M instructions a second, the same run side by side), stops a live view already on 8020, and opens the page. From a terminal:
+- **[docs/GAPS.md](docs/GAPS.md): where the emulator is not a real unit.** What to trust, what to check on a unit, and every known hole.
+- **[docs/FREEZE-ADVISORY.md](docs/FREEZE-ADVISORY.md): for pack authors with hand-written DSP loops.** A loop with no `CSYNC` behind it froze a unit; the emulator cannot show it.
+- **[docs/PORTING.md](docs/PORTING.md):** what is specific to each platform, and what a new port needs.
+- **[CONTRIBUTING.md](CONTRIBUTING.md):** how to send a pull request.
 
-```bash
-./live.sh
+## Which platforms
+
+| | macOS (Apple silicon) | Windows 10/11 (x64) |
+| --- | --- | --- |
+| Batch runs, self-tests, `--timing unit` | yes | yes |
+| Live view in the browser | yes | yes |
+| JIT (about 1.5x faster) | yes | no (the block engine alone) |
+| USB MIDI link to the emulated unit | Unix socket, `tcp:PORT`, or a CoreMIDI port | `tcp:PORT` only |
+| `--msi`, `--wbuf`, `--sec-nest`, parity modes | yes | built, not yet tried |
+
+Linux is not supported yet (someone is working on a port). An Intel Mac should build without the JIT, untested.
+
+## Step 1 (both platforms): the folder layout and your own files
+
+The scripts expect op1emu inside a checkout of [open-field](https://github.com/LaP0573/open-field), named `emulator/`, with your unit's files in `unit/` beside it:
+
+```
+open-field/                     a clone of open-field (its tools/ are used to read packs)
+  emulator/                     this repository, cloned under that name
+  unit/
+    install-folder/
+      open-field-os.ldr         your firmware image: OS 1.7.3 with open-field's loader (open-field's builder makes it)
+      listing-after.json        optional: the unit's file listing (only for a disk made without a copy of your unit)
+    dump/<date>/storage-1/      a copy of your unit's disk, taken in drive mode (all its files and folders)
 ```
 
-On Windows, with your own image: `powershell -ExecutionPolicy Bypass -File win/live.ps1 -Ldr <your os.ldr> -Open` ([docs/PORTING.md](docs/PORTING.md), "Windows, native").
+1. Clone open-field, then clone this repository into it as `emulator`:
+   ```
+   git clone https://github.com/LaP0573/open-field.git
+   cd open-field
+   git clone https://github.com/atticusmas/op1emu.git emulator
+   ```
+2. Put your firmware image at `unit/install-folder/open-field-os.ldr`. It is the same file open-field's install page puts on your unit.
+3. Put your unit in drive mode and copy everything on it into `unit/dump/<today's date>/storage-1/`. Then switch the unit back to normal.
 
-It runs the tested emulator in `stable/` (replaced only when a build has passed `tools/live_test.mjs` and `tools/page_test.mjs`; `--bin FILE` runs another); with no `stable/`, it builds `./op1emu`. `stable-previous/op1emu` is the stable build before 2026-11-24 15:36 (the fidelity work), kept to go back to: `live.sh --bin stable-previous/op1emu`.
+Optional extras: your tapes' audio (`emulator/tapes/`, then `tools/make_tapes.py`), a capture of the boot ROM (`--rom FILE`; `src/rom.c` is used otherwise).
 
-With the owner's capture of the boot ROM the live view runs the ROM's own code: `python3 -I tools/live_server.py --rom ../unit/capture/2026-11-24/memory/rom.bin` (one server at a time on 8020). The unit's clock in the live view is the Mac's local time.
+## Step 2a: macOS (Apple silicon)
 
-Then open http://localhost:8020/. The page draws the whole OP-1 Field (an original drawing, `web/make_device.py`) with the unit's screen live in it. Click a key to press it, right-click to hold it (shift, then another key; right-click again to let go); the computer's keyboard plays too (`?` on the page lists it). Wheel or drag an encoder to turn it, click it to press it. "sound" plays the unit's output through the browser, "wav" downloads its last 30 s, "restart" gives a fresh unit from the booted state at once. The status line shows the unit's time, its speed against real time, the unit's own frames a second (15 to 60: it leaves frames out when the host falls behind), the output level, and the last key with whether the unit took it.
+**You need:** Xcode's command line tools (`xcode-select --install`), Homebrew's Python 3.12 (`brew install python@3.12`: the scripts call `/opt/homebrew/bin/python3.12`), and Node.js only for the tests.
 
-`live.sh` builds `op1emu`, makes `disk/` if there is none, and runs `tools/live_server.py`: it boots the image once (about 15 s, the start screen shows while it boots), keeps the booted emulator, and forks a fresh session from it for every restart. Each session works in `out/live/s-PID/` (its own copy of the disk, `boot.log`, `emu.log`, `audio.wav`). `research/emulator.md`, "The live view", has the details, the key map with its evidence and the speed.
+All commands run in `open-field/emulator/`.
+
+1. Build the emulator:
+   ```bash
+   make
+   ```
+2. Make the emulator's disk from your copy:
+   ```bash
+   /opt/homebrew/bin/python3.12 -I tools/make_disk.py --dump ../unit/dump/<date>/storage-1
+   ```
+3. Start the live view: double-click `live.command` in Finder, or run:
+   ```bash
+   ./live.sh
+   ```
+4. Open http://localhost:8020/ (`live.command` opens it for you). Stop the live view with Ctrl-C in its Terminal window.
+
+Starting from Finder (`live.command`) or Terminal matters on a busy Mac: a start from a background tool's shell runs at a lower priority and gets the slow cores (60 against 92 M instructions a second).
+
+## Step 2b: Windows 10/11 (x64)
+
+**You need:**
+- clang: Visual Studio's "C++ Clang tools for Windows" component (the build finds it), or any clang on PATH. No MSYS, Cygwin or WSL.
+- Python 3 on PATH (`python` or `py`).
+- Git for Windows. This repository's `.gitattributes` keeps the scripts' line endings right; clone it, don't download a zip.
+- Node.js only for the tests.
+
+All commands run in PowerShell, in `open-field\emulator\`.
+
+1. Build `op1emu.exe`:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File win/build.ps1
+   ```
+   `-Native` builds for your own CPU; `-NoLto` builds faster.
+2. Make the emulator's disk from your copy:
+   ```powershell
+   python -I tools/make_disk.py --dump ..\unit\dump\<date>\storage-1
+   ```
+3. Start the live view and open the page:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File win/live.ps1 -Ldr ..\unit\install-folder\open-field-os.ldr -Open
+   ```
+   `-Disk DIR` names another disk folder, `-Port N` another port. Stop it with Ctrl-C.
+
+Without the JIT the first seconds after each start run slower than real time, so a live session starts at 8 s of the unit's time instead of 6. Everything specific to Windows: [docs/PORTING.md](docs/PORTING.md), "Windows, native".
+
+## Using the live view (both platforms)
+
+The page at http://localhost:8020/ draws the whole OP-1 Field (an original drawing, not TE's) with the unit's screen live in it.
+
+- **Keys:** click a key to press it. Right-click to hold it (shift, then another key); right-click again to let go. The computer's keyboard plays too: `?` on the page lists the keys.
+- **Encoders:** wheel or drag to turn, click to press.
+- **sound** plays the unit's output in the browser. **wav** downloads its last 30 seconds. **restart** gives a fresh unit at once.
+- **The status line** shows the unit's time, its speed against real time, its frames a second (15 to 60: it drops frames when the computer falls behind), the output level, and the last key with whether the unit took it.
+
+The server boots your image once (about 15 s), keeps the booted emulator, and starts each session from it. Each session works in `out/live/s-N/`, with its own copy of the disk and its logs (`boot.log`, `emu.log`, `audio.wav`). Its options: `tools/live_server.py --help` (`--ldr`, `--disk`, `--port`, `--usb-midi`, `--bin FILE` to run another build).
+
+Tests of the live view (Node.js; the second needs Chrome and runs on macOS):
 
 ```bash
-cd . && node tools/live_test.mjs ws://localhost:8020/ws out/live-test 5 --fresh
+node tools/live_test.mjs ws://localhost:8020/ws out/live-test 5 --fresh
+node tools/page_test.mjs http://localhost:8020/ results/live-view
 ```
+
+## Batch runs
+
+A batch run boots your image with no browser, plays an input script, and writes the unit's log, screenshots and sound to `out/`. On macOS:
 
 ```bash
-cd . && node tools/page_test.mjs http://localhost:8020/ results/live-view
+./run.sh 300 --max 40000000000 --frames 100 --input input/meter-page.txt
+python3 tools/frames_png.py out/shots out/shots    # the shots as PNGs (needs Pillow)
 ```
 
-The first drives a session over the WebSocket (modes, tape play and stop, sound, the mixer's meters, notes, five restarts); the second plays the real page in headless Chrome (shift + metronome opens meter's page, the wheel turns the blue knob) and keeps screenshots.
+On Windows, run the binary directly with your own `--disk` and `--out` folders (a copy of `disk/`):
 
-## Build and run
-
-```bash
-cd . && make
+```powershell
+.\op1emu.exe --disk out\disk --out out --frames 100 --input input\meter-page.txt ..\unit\install-folder\open-field-os.ldr
 ```
 
-```bash
-cd . && /opt/homebrew/bin/python3.12 -I tools/make_disk.py
-```
+`run.sh SECONDS [options]` copies `disk/` to `out/disk` and boots. The outputs:
 
-```bash
-cd . && ./run.sh 300 --max 40000000000 --frames 100 --input input/meter-page.txt
-```
+| File | What |
+| --- | --- |
+| `out/stdout.txt`, `out/boot.log` | the firmware's own log lines |
+| `out/emu.log` | the emulator's notes |
+| `out/stderr.txt` | the registers and FreeRTOS's tasks at the stop |
+| `out/frame.raw`, `out/frames/` | the screen at the end; every 100 ms of the unit's time when it changed |
+| `out/shots/` | the input script's `shot` lines |
 
-`make_disk.py` builds `disk/` from the newest complete copy of the unit's disk (`../unit/dump/<date>/storage-*`, with the tapes' audio from `tapes/` when the owner's export is there: `tools/make_tapes.py`); `--invented` makes the old stand-in instead. `run.sh SECONDS [options]` copies `disk/` to `out/disk` and boots; the firmware's log lines go to `out/stdout.txt` and `out/boot.log`, the emulator's own notes to `out/emu.log`, the stop's registers and FreeRTOS's tasks to `out/stderr.txt`, the screen to `out/frame.raw`, the screen every 100 ms of the unit's time (when it changed) to `out/frames/`, the input script's `shot` lines to `out/shots/`:
+Self-tests, which need no firmware: `./op1emu --self-test mult`, `slots`, `cplb`, `fast` (and `jit` on a Mac).
 
-```bash
-cd . && ../scripts/.venv/bin/python tools/frames_png.py out/shots out/shots
-```
+### Reference: input scripts, options, self-tests
 
-`run.sh` empties nothing but `out/disk`; copy a run worth keeping to `results/` before the next one.
+`run.sh` empties nothing but `out/disk`: copy a run worth keeping to `results/` before the next one.
 
 The input script (`--input FILE`, `input/*.txt`): one event a line, `TIME_MS down|up|press KEY`, `TIME_MS turn KNOB STEPS`, `TIME_MS shot NAME`, `TIME_MS jack in|out` (a cable into or out of the line jack). Key numbers: 0 help, 1 metronome, 2..5 synth drum tape mixer, 6..9 the keys under the screen, 38 shift, 54..57 the knobs' clicks; knobs 0 blue .. 3 red.
 
@@ -71,7 +154,7 @@ The input script (`--input FILE`, `input/*.txt`): one event a line, `TIME_MS dow
 cd . && /opt/homebrew/bin/python3.12 -I tools/logdiff.py out/boot.log ../unit/logs/2026-11-23_22-45-29/log_2026-11-23_22.43.52_0.txt
 ```
 
-Options of `op1emu`: `--live SOCKET`, `--live-fork-ms MS`, `--live-spare` and `--live-frames auto|full` (the live view; SOCKET is a Unix socket's path or `tcp:PORT`; a spare boots without waiting for the server; auto leaves display frames out when the host falls behind), `--no-dcache` (decode every instruction each time, as before the cache), `--no-sport` (no sound: the audio thread never runs, as before 2026-11-24), `--sport-sid N`, `--audio-raw FILE` (every block SPORT0 sends, 8 slots of 32 bits a frame), `--line-in FILE.wav` (the WAV as the line input, looped: receive slots 2/3, a mono file the left only; a cable goes into the line jack at 5 s, which switches the source to line in as on the unit; `--line-in-start MS`, `--line-in-jack MS` (0 no cable); script lines `TIME jack in|out`; `out-linein/README.txt`), `--max N` instructions, `--break PC`, `--trap LO:HI` (stop when the PC enters a range), `--trace-from N`, `--watch LO[:HI]` (log writes into a range), `--mmr-all`, `--disk DIR`, `--frames MS`, `--input FILE`, `--json-keys` (log the JSON members the firmware asks for), `--log-call ADDR`, `--rom-trace ADDR`, `--loop-mode N`, `-v`, `--rom FILE` (the boot ROM's own code from the owner's capture, `../unit/capture/<date>/memory/rom.bin`, in place of `src/rom.c`; rom.c stays the default), `--no-cplb` (the CPLBs not checked), `--rtc host|now|YYYY-MM-DDTHH:MM:SS` (the unit's clock: the Mac's local time at every read, or from a start; without it 1970, repeatable), `--dump-at MS DIR` (at MS of the unit's time, the capture's memory regions and screen in its formats, for `tools/capture_diff.py`). `--usb-midi-socket PATH`, `--usb-midi-port NAME` (the USB MIDI link, above), `--kb-handler` (keys through the keyboard controller's handler), `--restart N` (the unit's restart boots it again, N times at most). `./op1emu --decode-test FILE` runs each instruction form of FILE once and lists the ones the core refuses.
+Options of `op1emu`: `--live SOCKET`, `--live-fork-ms MS`, `--live-spare` and `--live-frames auto|full` (the live view; SOCKET is a Unix socket's path or `tcp:PORT`; a spare boots without waiting for the server; auto leaves display frames out when the host falls behind), `--no-dcache` (decode every instruction each time, as before the cache), `--no-sport` (no sound: the audio thread never runs, as before 2026-11-24), `--sport-sid N`, `--audio-raw FILE` (every block SPORT0 sends, 8 slots of 32 bits a frame), `--line-in FILE.wav` (the WAV as the line input, looped: receive slots 2/3, a mono file the left only; a cable goes into the line jack at 5 s, which switches the source to line in as on the unit; `--line-in-start MS`, `--line-in-jack MS` (0 no cable); script lines `TIME jack in|out`; `out-linein/README.txt`), `--max N` instructions, `--break PC`, `--trap LO:HI` (stop when the PC enters a range), `--trace-from N`, `--watch LO[:HI]` (log writes into a range), `--mmr-all`, `--disk DIR`, `--frames MS`, `--input FILE`, `--json-keys` (log the JSON members the firmware asks for), `--log-call ADDR`, `--rom-trace ADDR`, `--loop-mode N`, `-v`, `--rom FILE` (the boot ROM's own code from your capture, `../unit/capture/<date>/memory/rom.bin`, in place of `src/rom.c`; rom.c stays the default), `--no-cplb` (the CPLBs not checked), `--rtc host|now|YYYY-MM-DDTHH:MM:SS` (the unit's clock: the Mac's local time at every read, or from a start; without it 1970, repeatable), `--dump-at MS DIR` (at MS of the unit's time, the capture's memory regions and screen in its formats, for `tools/capture_diff.py`). `--usb-midi-socket PATH`, `--usb-midi-port NAME` (the USB MIDI link, above), `--kb-handler` (keys through the keyboard controller's handler), `--restart N` (the unit's restart boots it again, N times at most). `./op1emu --decode-test FILE` runs each instruction form of FILE once and lists the ones the core refuses.
 
 Self-tests (research/emulator.md, "Fidelity against the unit"):
 
@@ -94,9 +177,9 @@ It tests a slot's load of half a data register (`Rn.L = W[..]`, `Rn.H = W[..]`) 
 - `OP1EMU_SLOT_NOTES=1` makes a run name, once each in `emu.log`, the slots where that rule decides a result (the slot's address: the instruction's + 4 or + 6).
 - `tools/census_slots.py LDR [-v]` lists such instructions in an image (about 29 in the unit's image).
 
-## The JIT (on unless `--no-jit`)
+## The JIT (macOS on Apple silicon; on unless `--no-jit`)
 
-Hot blocks' runs of instructions run as ARM64 code (`core/bfin-jit.c`; `research/emulator.md`, "JIT"). The results are the interpreter's, exactly, about 1.5 to 1.7 times faster: the suite, the checkpoint streams and a 46-minute soak with the owner's 23 packs are byte for byte the same (`../emulator-jit/candidate/VERIFY.md`).
+Hot blocks' runs of instructions run as ARM64 code (`core/bfin-jit.c`; `research/emulator.md`, "JIT"). The results are the interpreter's, exactly, about 1.5 to 1.7 times faster: the suite, the checkpoint streams and a 46-minute soak with a set of 23 packs are byte for byte the same (`../emulator-jit/candidate/VERIFY.md`).
 
 - **Off:** `--no-jit` turns it off. It is also off with `--timing cpu` or `--timing unit` (the cycle model runs the block engine), with `--watch`, and with the debugging options that turn the block engine off.
 - **Counts:** `OP1EMU_FAST_STATS=1` prints the block engine's and the JIT's counts at the stop. With `OP1EMU_JIT_PROF=1` it also prints what the regions ran (the generated code counts it, so it runs a little slower).
@@ -138,7 +221,7 @@ cd . && ./run.sh 300 --timing unit --frames 100 --input input/play.txt
 
 ## The eMMC at register level, the write buffers, the event controller by the book (off unless asked for)
 
-Three models of what the silicon does and the emulator's default does not. Each is off unless its option is given: without them a run is the earlier build's, byte for byte (the suite, the checkpoint streams and a soak with the owner's packs; `research/emulator.md`, "The eMMC host, the write buffers and the event controller"). They are for batch runs: the live view, the door's file writes from the host side and `--json-keys` assume the host folder and know nothing of `--msi`.
+Three models of what the silicon does and the emulator's default does not. Each is off unless its option is given: without them a run is the earlier build's, byte for byte (the suite, the checkpoint streams and a soak with a real pack set; `research/emulator.md`, "The eMMC host, the write buffers and the event controller"). They are for batch runs: the live view, the door's file writes from the host side and `--json-keys` assume the host folder and know nothing of `--msi`.
 
 | Option | What it does |
 | --- | --- |
@@ -231,9 +314,9 @@ node ./tools/usbmidi_probe.mjs /tmp/op1emu-usbmidi.sock shot /tmp/emu-shot.png
 | `live.sh`, `tools/live_server.py` | The live view: the page and its WebSocket at http://localhost:8020/ |
 | `web/` | The page: `index.html`, `app.js`, `style.css`, the device drawing (`make_device.py` writes `device.svg`), `keymap.json` (key numbers), `plain.html` (a plain fallback) |
 | `tools/live_test.mjs`, `tools/page_test.mjs` | Tests of the live view: over its WebSocket, and in headless Chrome |
-| `tools/make_tapes.py` | The tapes' audio on the emulated eMMC (`disk/.emmc.img`) from the owner's export in `tapes/` |
+| `tools/make_tapes.py` | The tapes' audio on the emulated eMMC (`disk/.emmc.img`) from your export in `tapes/` |
 | `pgo/op1emu.profdata` | The profile the build is optimised with (`make pgo` makes it again) |
-| `tapes/` | The owner's export of the unit's tapes: private, read only |
+| `tapes/` | Your export of the unit's tapes: private, read only |
 | `tools/standin_content.py` | The invented factory content and tapes (`make_disk.py` calls it) |
 | `input/` | Input scripts |
 | `results/` | Runs kept: their logs and screens |
