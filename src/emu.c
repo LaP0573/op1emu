@@ -1301,6 +1301,49 @@ static void speed_report (void)
   if (speed_stop && emu_time >= speed_stop) emu_stop ("unit time limit");
 }
 
+/* --frame-every MS (or OP1EMU_FRAME_EVERY=MS; off unless given): for a viewer of running emulators
+   (scripts/emu_wall.py). At most every MS of WALL time, and only when the screen changed, the frame handed to the
+   display (480 columns of 256 RGB565 pixels, as out/frame.raw) goes to out/frame-now.raw, written to a temporary
+   file and renamed, so a reader never sees half a frame. It only reads memory: what the run computes and every
+   other file it writes stay byte for byte the same. The file is removed at the end of the run (exit, SIGTERM,
+   SIGHUP), so a finished out/ holds the same files as without the option. */
+#include <fcntl.h>
+#include <unistd.h>
+static u64 fe_ns, fe_next, fe_hash;
+static char fe_path[600], fe_tmp[620];
+static void frame_now_poll (void)
+{
+  struct timespec ts;
+  clock_gettime (CLOCK_MONOTONIC, &ts);
+  u64 now = (u64) ts.tv_sec * 1000000000ull + (u64) ts.tv_nsec;
+  if (now < fe_next) return;
+  fe_next = now + fe_ns;
+  u32 fb = emu_frame_addr ();
+  u8 *p = mem_ptr (fb), *q = mem_ptr (fb + 480 * 256 * 2 - 1);
+  if (!p || q != p + 480 * 256 * 2 - 1) return;
+  u64 h = 1469598103934665603ull ^ fb;
+  for (int i = 0; i < 480 * 256 * 2 / 8; i++) { u64 w; memcpy (&w, p + 8 * i, 8); h = (h ^ w) * 1099511628211ull; }
+  if (h == fe_hash) return;
+  int fd = open (fe_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) return;
+  int ok = write (fd, p, 480 * 256 * 2) == 480 * 256 * 2;
+  close (fd);
+  if (ok && rename (fe_tmp, fe_path) == 0) fe_hash = h;
+  else unlink (fe_tmp);
+}
+static void frame_now_remove (void) { unlink (fe_tmp); unlink (fe_path); }
+static void frame_now_signal (int s) { frame_now_remove (); signal (s, SIG_DFL); raise (s); }
+static void frame_now_init (u64 ms)
+{
+  if (!ms) return;
+  fe_ns = ms * 1000000ull;
+  snprintf (fe_path, sizeof fe_path, "%s/frame-now.raw", emu_out_dir);
+  snprintf (fe_tmp, sizeof fe_tmp, "%s/.frame-now.raw.tmp", emu_out_dir);
+  atexit (frame_now_remove);
+  signal (SIGTERM, frame_now_signal);
+  signal (SIGHUP, frame_now_signal);
+}
+
 /* the run loop's work every 65536 instructions */
 static inline void periodic (void)
 {
@@ -1312,6 +1355,7 @@ static inline void periodic (void)
     if (emu_insns >= max_insns) emu_stop ("instruction limit");
     if (interrupted) emu_stop ("interrupted");
     if (emu_log) fflush (emu_log);
+    if (fe_ns) frame_now_poll ();
   }
 }
 
@@ -1516,6 +1560,7 @@ int main (int argc, char **argv)
     else if (!strcmp (argv[i], "--rom-trace") && i + 1 < argc) { extern u32 emu_rom_trace; emu_rom_trace = strtoul (argv[++i], 0, 16); }
     else if (!strcmp (argv[i], "--b2")) { extern void hle_b2_debug (void); (void) 0; }
     else if (!strcmp (argv[i], "--frames") && i + 1 < argc) i++;
+    else if (!strcmp (argv[i], "--frame-every") && i + 1 < argc) i++;   /* frame_now_init, below */
     else if (!strcmp (argv[i], "--input") && i + 1 < argc) i++;
     else if (!strcmp (argv[i], "--profile") && i + 1 < argc) emu_profile = atoi (argv[++i]);
     else if (!strcmp (argv[i], "--loop-mode") && i + 1 < argc) emu_loop_mode = atoi (argv[++i]);
@@ -1608,6 +1653,9 @@ int main (int argc, char **argv)
   if (live_path) live_init (live_path, live_fork_ms);
   if (speed_ms) { char sp[700]; snprintf (sp, sizeof sp, "%s/speed.txt", emu_out_dir); speed_f = fopen (sp, "w"); speed_next = 0; }
   signal (SIGINT, on_sigint);
+  { u64 fe = 0; const char *e = getenv ("OP1EMU_FRAME_EVERY"); if (e) fe = strtoull (e, 0, 0);
+    for (int i = 1; i < argc; i++) if (!strcmp (argv[i], "--frame-every") && i + 1 < argc) fe = strtoull (argv[i + 1], 0, 0);
+    if (!emu_live) frame_now_init (fe); }
   clock_t t0 = clock ();
   run ();
   double secs = (double) (clock () - t0) / CLOCKS_PER_SEC;

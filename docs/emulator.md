@@ -47,6 +47,7 @@ cd . && ../scripts/.venv/bin/python tools/frames_png.py out/shots out/shots
 | `out/emu.log` | The emulator's own notes: the first access of every MMR, models, hooks, input events, the stop |
 | `out/stderr.txt` | The stop: registers, and every FreeRTOS task with its saved PC and call frames |
 | `out/frames/NNNNNN.raw` | `--frames MS`: the frame buffer every MS of the unit's time, when it changed (NNNNNN = ms) |
+| `out/frame-now.raw` | `--frame-every MS` or `OP1EMU_FRAME_EVERY=MS`: while the run goes, the screen at most every MS of wall time when it changed (written and renamed: never half a frame); removed at the end |
 | `out/shots/NAME.raw` | `shot NAME` lines of the input script |
 | `out/disk/` | The emulated disk after the run (the firmware writes its log, tapes, pack folders there) |
 
